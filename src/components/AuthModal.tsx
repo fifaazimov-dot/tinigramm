@@ -1,10 +1,26 @@
 "use client";
 
 import React, { useRef, useState } from "react";
-import { Camera, Eye, EyeOff, Loader2, Lock, Phone, Send, Sparkles, User } from "lucide-react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Camera,
+  Eye,
+  EyeOff,
+  Loader2,
+  Lock,
+  Phone,
+  Send,
+  Sparkles,
+  User,
+} from "lucide-react";
 import { Avatar } from "@/components/Avatar";
 import { uploadAvatarImage } from "@/lib/avatar-upload";
-import { AVATAR_PALETTE, pickColorForName } from "@/lib/constants";
+import {
+  AVATAR_PALETTE,
+  normalizePhoneClient,
+  pickColorForName,
+} from "@/lib/constants";
 import { loginAccount, registerAccount } from "@/lib/chat-service";
 import type { ChatUser } from "@/types/chat";
 
@@ -20,6 +36,7 @@ export function AuthModal({
   onOpenSupabaseModal,
 }: AuthModalProps) {
   const [tab, setTab] = useState<"register" | "login">("register");
+  const [registerStep, setRegisterStep] = useState<1 | 2>(1);
   const [phone, setPhone] = useState("+998");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -56,9 +73,28 @@ export function AuthModal({
     }
   };
 
+  const handleNextStep = () => {
+    setError("");
+    if (!normalizePhoneClient(phone)) {
+      setError("Telefon raqamingizni to'g'ri kiriting (masalan: +998901234567).");
+      return;
+    }
+    if (name.trim().length < 2) {
+      setError("Ismingiz kamida 2 ta harfdan iborat bo'lishi kerak.");
+      return;
+    }
+    setRegisterStep(2);
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting || uploadingAvatar) return;
+
+    if (tab === "register" && registerStep === 1) {
+      handleNextStep();
+      return;
+    }
+
     setError("");
     setSchemaOutdated(false);
     setSubmitting(true);
@@ -160,12 +196,16 @@ export function AuthModal({
           </div>
           <h1 className="mt-2 text-xl font-bold tracking-tight">
             {tab === "register"
-              ? "Telefon raqam bilan ro'yxatdan o'tish"
+              ? registerStep === 1
+                ? "Ro'yxatdan o'tish (1/2)"
+                : "Parol va Username (2/2)"
               : "Tinigramm'ga kirish"}
           </h1>
           <p className={`mt-1 text-xs ${isDark ? "text-slate-400" : "text-slate-500"}`}>
             {tab === "register"
-              ? "Raqamingiz va yangi maxfiy parol yarating"
+              ? registerStep === 1
+                ? "Avval telefon raqamingiz va ismingizni kiriting"
+                : "Endi maxfiy parol qo'ying va xohlasangiz @username tanlang"
               : "Raqamingiz va maxfiy parolingizni kiriting"}
           </p>
         </div>
@@ -211,34 +251,34 @@ export function AuthModal({
         </div>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5">
-          <div>
-            <label
-              className={`mb-1 block text-xs font-semibold ${
-                isDark ? "text-slate-400" : "text-slate-500"
-              }`}
-            >
-              Telefon raqamingiz *
-            </label>
-            <div className="relative">
-              <Phone className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <input
-                type="tel"
-                required
-                autoFocus
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="+998901234567"
-                className={`w-full rounded-xl border py-2.5 pr-4 pl-10 text-sm outline-none transition ${
-                  isDark
-                    ? "border-[#2b3947] bg-[#0e1621] text-white placeholder:text-slate-500 focus:border-[#3390ec]"
-                    : "border-slate-200 bg-slate-50 text-slate-900 focus:border-[#3390ec]"
-                }`}
-              />
-            </div>
-          </div>
-
-          {tab === "register" && (
+          {tab === "register" && registerStep === 1 && (
             <>
+              <div>
+                <label
+                  className={`mb-1 block text-xs font-semibold ${
+                    isDark ? "text-slate-400" : "text-slate-500"
+                  }`}
+                >
+                  Telefon raqamingiz *
+                </label>
+                <div className="relative">
+                  <Phone className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="tel"
+                    required
+                    autoFocus
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="+998901234567"
+                    className={`w-full rounded-xl border py-2.5 pr-4 pl-10 text-sm outline-none transition ${
+                      isDark
+                        ? "border-[#2b3947] bg-[#0e1621] text-white placeholder:text-slate-500 focus:border-[#3390ec]"
+                        : "border-slate-200 bg-slate-50 text-slate-900 focus:border-[#3390ec]"
+                    }`}
+                  />
+                </div>
+              </div>
+
               <div>
                 <label
                   className={`mb-1 block text-xs font-semibold ${
@@ -265,16 +305,113 @@ export function AuthModal({
                 </div>
               </div>
 
+              {!avatarUrl && (
+                <div>
+                  <label
+                    className={`mb-1.5 block text-xs font-semibold ${
+                      isDark ? "text-slate-400" : "text-slate-500"
+                    }`}
+                  >
+                    Avatar rangi
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    {AVATAR_PALETTE.map((color) => {
+                      const active = effectiveColor === color;
+                      return (
+                        <button
+                          key={color}
+                          type="button"
+                          onClick={() => {
+                            setSelectedColor(color);
+                            setTouchedColor(true);
+                          }}
+                          className={`h-6 w-6 rounded-full transition-transform ${
+                            active
+                              ? "scale-110 ring-2 ring-white ring-offset-2 ring-offset-[#17212b]"
+                              : "opacity-80 hover:opacity-100"
+                          }`}
+                          style={{ backgroundColor: color }}
+                          aria-label={`Rang ${color}`}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+
+          {tab === "register" && registerStep === 2 && (
+            <>
+              <div
+                className={`flex items-center justify-between rounded-xl px-3.5 py-2 text-xs ${
+                  isDark ? "bg-[#0e1621] text-slate-300" : "bg-slate-100 text-slate-700"
+                }`}
+              >
+                <div className="min-w-0">
+                  <span className="font-semibold">{name.trim()}</span>
+                  <span className="mx-1.5 opacity-50">•</span>
+                  <span className="text-[#5ca8f6]">{normalizePhoneClient(phone) || phone}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRegisterStep(1);
+                    setError("");
+                  }}
+                  className="inline-flex shrink-0 items-center gap-1 font-medium text-[#5ca8f6] hover:underline"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  O&apos;zgartirish
+                </button>
+              </div>
+
               <div>
                 <label
                   className={`mb-1 block text-xs font-semibold ${
                     isDark ? "text-slate-400" : "text-slate-500"
                   }`}
                 >
-                  Username (ixtiyoriy — bo&apos;sh qoldirsangiz Tinigramm o&apos;zi noyob nom beradi)
+                  Yangi maxfiy parol *
                 </label>
                 <div className="relative">
-                  <span className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-sm text-slate-400">
+                  <Lock className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type={showPassword ? "text" : "password"}
+                    required
+                    autoFocus
+                    minLength={4}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Kamida 4 ta belgi"
+                    className={`w-full rounded-xl border py-2.5 pr-10 pl-10 text-sm outline-none transition ${
+                      isDark
+                        ? "border-[#2b3947] bg-[#0e1621] text-white placeholder:text-slate-500 focus:border-[#3390ec]"
+                        : "border-slate-200 bg-slate-50 text-slate-900 focus:border-[#3390ec]"
+                    }`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((p) => !p)}
+                    className="absolute top-1/2 right-3 -translate-y-1/2 text-slate-400 hover:text-white"
+                    aria-label="Parolni ko'rsatish"
+                  >
+                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="pt-1">
+                <div className="mb-1.5">
+                  <p className="text-lg font-extrabold tracking-wide text-[#3390ec]">
+                    IXTIYORIY
+                  </p>
+                  <p className={`text-[11px] ${isDark ? "text-slate-400" : "text-slate-500"}`}>
+                    Bo&apos;sh qoldirsangiz, Tinigramm o&apos;zi takrorlanmas @username qo&apos;yadi
+                  </p>
+                </div>
+                <div className="relative">
+                  <span className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-sm font-semibold text-[#5ca8f6]">
                     @
                   </span>
                   <input
@@ -282,7 +419,7 @@ export function AuthModal({
                     maxLength={30}
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
-                    placeholder="Bo'sh qoldirsangiz avtomatik qo'yiladi"
+                    placeholder="Username (xohlasangiz yozing)"
                     className={`w-full rounded-xl border py-2.5 pr-4 pl-8 text-sm outline-none transition ${
                       isDark
                         ? "border-[#2b3947] bg-[#0e1621] text-white placeholder:text-slate-500 focus:border-[#3390ec]"
@@ -294,72 +431,68 @@ export function AuthModal({
             </>
           )}
 
-          <div>
-            <label
-              className={`mb-1 block text-xs font-semibold ${
-                isDark ? "text-slate-400" : "text-slate-500"
-              }`}
-            >
-              {tab === "register" ? "Yangi maxfiy parol *" : "Maxfiy parol *"}
-            </label>
-            <div className="relative">
-              <Lock className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <input
-                type={showPassword ? "text" : "password"}
-                required
-                minLength={4}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Kamida 4 ta belgi"
-                className={`w-full rounded-xl border py-2.5 pr-10 pl-10 text-sm outline-none transition ${
-                  isDark
-                    ? "border-[#2b3947] bg-[#0e1621] text-white placeholder:text-slate-500 focus:border-[#3390ec]"
-                    : "border-slate-200 bg-slate-50 text-slate-900 focus:border-[#3390ec]"
-                }`}
-              />
-              <button
-                type="button"
-                onClick={() => setShowPassword((p) => !p)}
-                className="absolute top-1/2 right-3 -translate-y-1/2 text-slate-400 hover:text-white"
-                aria-label="Parolni ko'rsatish"
-              >
-                {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-              </button>
-            </div>
-          </div>
-
-          {tab === "register" && !avatarUrl && (
-            <div>
-              <label
-                className={`mb-1.5 block text-xs font-semibold ${
-                  isDark ? "text-slate-400" : "text-slate-500"
-                }`}
-              >
-                Avatar rangi
-              </label>
-              <div className="flex flex-wrap gap-2">
-                {AVATAR_PALETTE.map((color) => {
-                  const active = effectiveColor === color;
-                  return (
-                    <button
-                      key={color}
-                      type="button"
-                      onClick={() => {
-                        setSelectedColor(color);
-                        setTouchedColor(true);
-                      }}
-                      className={`h-6 w-6 rounded-full transition-transform ${
-                        active
-                          ? "scale-110 ring-2 ring-white ring-offset-2 ring-offset-[#17212b]"
-                          : "opacity-80 hover:opacity-100"
-                      }`}
-                      style={{ backgroundColor: color }}
-                      aria-label={`Rang ${color}`}
-                    />
-                  );
-                })}
+          {tab === "login" && (
+            <>
+              <div>
+                <label
+                  className={`mb-1 block text-xs font-semibold ${
+                    isDark ? "text-slate-400" : "text-slate-500"
+                  }`}
+                >
+                  Telefon raqamingiz *
+                </label>
+                <div className="relative">
+                  <Phone className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="tel"
+                    required
+                    autoFocus
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="+998901234567"
+                    className={`w-full rounded-xl border py-2.5 pr-4 pl-10 text-sm outline-none transition ${
+                      isDark
+                        ? "border-[#2b3947] bg-[#0e1621] text-white placeholder:text-slate-500 focus:border-[#3390ec]"
+                        : "border-slate-200 bg-slate-50 text-slate-900 focus:border-[#3390ec]"
+                    }`}
+                  />
+                </div>
               </div>
-            </div>
+
+              <div>
+                <label
+                  className={`mb-1 block text-xs font-semibold ${
+                    isDark ? "text-slate-400" : "text-slate-500"
+                  }`}
+                >
+                  Maxfiy parol *
+                </label>
+                <div className="relative">
+                  <Lock className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type={showPassword ? "text" : "password"}
+                    required
+                    minLength={4}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Parolingiz"
+                    className={`w-full rounded-xl border py-2.5 pr-10 pl-10 text-sm outline-none transition ${
+                      isDark
+                        ? "border-[#2b3947] bg-[#0e1621] text-white placeholder:text-slate-500 focus:border-[#3390ec]"
+                        : "border-slate-200 bg-slate-50 text-slate-900 focus:border-[#3390ec]"
+                    }`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((p) => !p)}
+                    className="absolute top-1/2 right-3 -translate-y-1/2 text-slate-400 hover:text-white"
+                    aria-label="Parolni ko'rsatish"
+                  >
+                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+            </>
           )}
 
           {error && (
@@ -377,18 +510,30 @@ export function AuthModal({
             </div>
           )}
 
-          <button
-            type="submit"
-            disabled={submitting || uploadingAvatar}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#3390ec] px-4 py-3 text-sm font-semibold text-white shadow-md transition hover:bg-[#2b82d8] disabled:opacity-60"
-          >
-            <Send className="h-4 w-4" />
-            {submitting
-              ? "Tekshirilmoqda..."
-              : tab === "register"
-                ? "Ro'yxatdan o'tish va kirish"
-                : "Kirish"}
-          </button>
+          {tab === "register" && registerStep === 1 ? (
+            <button
+              type="button"
+              onClick={handleNextStep}
+              disabled={uploadingAvatar}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#3390ec] px-4 py-3 text-sm font-semibold text-white shadow-md transition hover:bg-[#2b82d8] disabled:opacity-60"
+            >
+              <span>Davom etish</span>
+              <ArrowRight className="h-4 w-4" />
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={submitting || uploadingAvatar}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#3390ec] px-4 py-3 text-sm font-semibold text-white shadow-md transition hover:bg-[#2b82d8] disabled:opacity-60"
+            >
+              <Send className="h-4 w-4" />
+              {submitting
+                ? "Tekshirilmoqda..."
+                : tab === "register"
+                  ? "Ro'yxatdan o'tish va kirish"
+                  : "Kirish"}
+            </button>
+          )}
         </form>
       </div>
     </div>
