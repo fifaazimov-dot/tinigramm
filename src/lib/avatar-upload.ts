@@ -1,6 +1,10 @@
 import { getSupabaseClient } from "@/lib/supabase";
 
-async function resizeImageToBlob(file: File, maxSize = 256): Promise<{ blob: Blob; dataUrl: string }> {
+async function resizeImageToBlob(
+  file: File,
+  maxSize = 512,
+  quality = 0.92,
+): Promise<{ blob: Blob; dataUrl: string }> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     const objectUrl = URL.createObjectURL(file);
@@ -19,8 +23,11 @@ async function resizeImageToBlob(file: File, maxSize = 256): Promise<{ blob: Blo
         reject(new Error("Rasmni qayta ishlab bo'lmadi."));
         return;
       }
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
       ctx.drawImage(img, 0, 0, width, height);
-      const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+
+      const dataUrl = canvas.toDataURL("image/jpeg", quality);
       canvas.toBlob(
         (blob) => {
           if (!blob) {
@@ -30,7 +37,7 @@ async function resizeImageToBlob(file: File, maxSize = 256): Promise<{ blob: Blo
           resolve({ blob, dataUrl });
         },
         "image/jpeg",
-        0.85,
+        quality,
       );
     };
 
@@ -47,12 +54,12 @@ export async function uploadAvatarImage(file: File): Promise<{ url?: string; err
   if (!file.type.startsWith("image/")) {
     return { error: "Faqat rasm faylini tanlang (JPG, PNG, WebP)." };
   }
-  if (file.size > 10 * 1024 * 1024) {
-    return { error: "Rasm hajmi 10 MB dan kichik bo'lishi kerak." };
+  if (file.size > 15 * 1024 * 1024) {
+    return { error: "Rasm hajmi 15 MB dan kichik bo'lishi kerak." };
   }
 
   try {
-    const { blob, dataUrl } = await resizeImageToBlob(file, 256);
+    const { blob, dataUrl } = await resizeImageToBlob(file, 512, 0.92);
     const client = getSupabaseClient();
     if (!client) {
       return { url: dataUrl };
@@ -73,7 +80,9 @@ export async function uploadAvatarImage(file: File): Promise<{ url?: string; err
       });
 
     if (uploadError) {
-      return { error: `Rasm yuklanmadi: ${uploadError.message}` };
+      // Fallback to compact inline image if Storage bucket isn't initialized yet
+      const compact = await resizeImageToBlob(file, 256, 0.85);
+      return { url: compact.dataUrl };
     }
 
     const { data } = client.storage.from("avatars").getPublicUrl(path);

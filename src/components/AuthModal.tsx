@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useRef, useState } from "react";
-import { Camera, Eye, EyeOff, Lock, Phone, Send, Sparkles, User } from "lucide-react";
+import { Camera, Eye, EyeOff, Loader2, Lock, Phone, Send, Sparkles, User } from "lucide-react";
 import { Avatar } from "@/components/Avatar";
 import { uploadAvatarImage } from "@/lib/avatar-upload";
 import { AVATAR_PALETTE, pickColorForName } from "@/lib/constants";
@@ -41,6 +41,7 @@ export function AuthModal({
 
   const handleAvatarPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
     setUploadingAvatar(true);
     setError("");
@@ -131,11 +132,27 @@ export function AuthModal({
                   title="Profil rasmi qo'yish"
                   className="absolute -right-1 -bottom-1 flex h-7 w-7 items-center justify-center rounded-full bg-[#3390ec] text-white shadow ring-2 ring-[#17212b] transition hover:bg-[#2b82d8]"
                 >
-                  <Camera className="h-3.5 w-3.5" />
+                  {uploadingAvatar ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Camera className="h-3.5 w-3.5" />
+                  )}
                 </button>
               </>
             )}
           </div>
+          {tab === "register" && uploadingAvatar && (
+            <p className="mt-1.5 text-[11px] text-[#5ca8f6]">Rasm yuklanmoqda...</p>
+          )}
+          {tab === "register" && avatarUrl && !uploadingAvatar && (
+            <button
+              type="button"
+              onClick={() => setAvatarUrl(null)}
+              className="mt-1.5 text-[11px] text-rose-400 hover:underline"
+            >
+              Rasmni olib tashlash
+            </button>
+          )}
 
           <div className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-[#3390ec]/15 px-3 py-1 text-xs font-medium text-[#5ca8f6]">
             <Sparkles className="h-3.5 w-3.5" />

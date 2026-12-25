@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useRef, useState } from "react";
-import { Camera, LogOut, Trash2, X } from "lucide-react";
+import { Camera, Loader2, LogOut, Trash2, X } from "lucide-react";
 import { Avatar } from "@/components/Avatar";
 import { uploadAvatarImage } from "@/lib/avatar-upload";
 import { AVATAR_PALETTE } from "@/lib/constants";
@@ -41,6 +41,7 @@ export function ProfileModal({
 
   const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
     setUploading(true);
     setError("");
@@ -137,9 +138,16 @@ export function ProfileModal({
               title="Rasm yuklash"
               className="absolute -right-1 -bottom-1 flex h-8 w-8 items-center justify-center rounded-full bg-[#3390ec] text-white shadow ring-2 ring-[#17212b] transition hover:bg-[#2b82d8]"
             >
-              <Camera className="h-4 w-4" />
+              {uploading ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Camera className="h-4 w-4" />
+              )}
             </button>
           </div>
+          {uploading && (
+            <p className="mt-1.5 text-[11px] text-[#5ca8f6]">Rasm yuklanmoqda...</p>
+          )}
           <p className="mt-2.5 text-xs font-medium text-[#5ca8f6]">{user.phone}</p>
           {avatarUrl && (
             <button
