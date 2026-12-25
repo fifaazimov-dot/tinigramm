@@ -5,53 +5,6 @@ import { Check, Copy, Database, ExternalLink, X } from "lucide-react";
 import { DEFAULT_SUPABASE_URL } from "@/lib/constants";
 import { getEffectiveSupabaseConfig, saveRuntimeSupabaseConfig } from "@/lib/supabase";
 
-const SQL_SNIPPET = `-- Supabase Dashboard -> SQL Editor ga tashlab Run bosing
-create extension if not exists pgcrypto;
-
-create table if not exists public.rooms (
-  id text primary key,
-  name text not null check (char_length(trim(name)) between 1 and 60),
-  description text not null default '',
-  avatar_color text not null default '#3390ec',
-  created_by text not null default 'System',
-  created_at timestamptz not null default now()
-);
-
-create table if not exists public.messages (
-  id uuid primary key default gen_random_uuid(),
-  room_id text not null references public.rooms(id) on delete cascade,
-  sender_id text not null check (char_length(trim(sender_id)) between 1 and 80),
-  sender_name text not null check (char_length(trim(sender_name)) between 1 and 50),
-  sender_color text not null default '#5ca0f2',
-  content text not null check (char_length(trim(content)) between 1 and 4000),
-  message_type text not null default 'text' check (message_type in ('text', 'voice')),
-  audio_url text,
-  audio_duration integer check (audio_duration is null or (audio_duration >= 0 and audio_duration <= 600)),
-  reply_to_id uuid references public.messages(id) on delete set null,
-  reply_to_sender text,
-  reply_to_content text,
-  created_at timestamptz not null default now()
-);
-
-alter table public.rooms enable row level security;
-alter table public.messages enable row level security;
-
-create policy "Public can read rooms" on public.rooms for select to anon, authenticated using (true);
-create policy "Public can create rooms" on public.rooms for insert to anon, authenticated with check (char_length(trim(name)) between 1 and 60);
-create policy "Public can read messages" on public.messages for select to anon, authenticated using (true);
-create policy "Public can send messages" on public.messages for insert to anon, authenticated with check (char_length(trim(sender_name)) between 1 and 50 and char_length(trim(content)) between 1 and 4000);
-create policy "Public can delete messages" on public.messages for delete to anon, authenticated using (true);
-
-alter publication supabase_realtime add table public.rooms;
-alter publication supabase_realtime add table public.messages;
-
-insert into public.rooms (id, name, description, avatar_color, created_by)
-values
-  ('umumiy', 'Umumiy Chat', 'Barcha foydalanuvchilar uchun umumiy suhbat xonasi', '#3390ec', 'Tinigramm'),
-  ('it-suhbat', 'Dasturlash & IT', 'Kod, loyihalar va texnologiyalar haqida', '#8774e1', 'Tinigramm'),
-  ('erkin-mavzu', 'Erkin Suhbat', 'Tanishuv va erkin muloqot', '#48b868', 'Tinigramm')
-on conflict (id) do nothing;`;
-
 interface SupabaseModalProps {
   isDark: boolean;
   isEnvConfigured: boolean;
@@ -85,7 +38,9 @@ export function SupabaseModal({
   };
 
   const copySql = async () => {
-    await navigator.clipboard.writeText(SQL_SNIPPET);
+    const res = await fetch("/schema.sql");
+    const sqlText = await res.text();
+    await navigator.clipboard.writeText(sqlText);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -127,7 +82,7 @@ export function SupabaseModal({
           </div>
         ) : (
           <div className="mb-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-300">
-            Hozir ilova <strong>Lokal Rejim</strong>da ishlayapti. Barcha qurilmalarda birga yozishish uchun Supabase Dashboard → <strong>Project Settings → API Keys</strong> bo&apos;limidan <strong>Publishable / anon</strong> kalitni kiriting va SQL Editor&apos;da jadvalni yarating.
+            Hozir ilova <strong>Lokal Rejim</strong>da ishlayapti. Barcha qurilmalarda birga yozishish uchun Supabase Dashboard → <strong>Project Settings → API Keys</strong> bo&apos;limidan <strong>Publishable / anon</strong> kalitni kiriting.
           </div>
         )}
 
@@ -182,11 +137,11 @@ export function SupabaseModal({
           <div className="rounded-xl border border-[#2b3947] bg-[#0e1621]/70 p-3">
             <div className="mb-2 flex items-center justify-between">
               <span className="text-xs font-medium text-slate-300">
-                1-qadam: Supabase SQL Editor uchun skript
+                Supabase SQL Editor uchun skript
               </span>
               <button
                 type="button"
-                onClick={copySql}
+                onClick={() => void copySql()}
                 className="inline-flex items-center gap-1 rounded-lg bg-[#242f3d] px-2.5 py-1 text-[11px] text-slate-200 hover:bg-[#2f3d4f]"
               >
                 {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
@@ -194,7 +149,16 @@ export function SupabaseModal({
               </button>
             </div>
             <p className="text-[11px] text-slate-400">
-              <code>supabase/schema.sql</code> faylidagi SQL kodni Supabase SQL Editor&apos;da bir marta ishga tushiring.
+              Nusxalangan SQL kodni{" "}
+              <a
+                href="https://supabase.com/dashboard/project/vgdlbfukvqjlcrmchjij/sql/new"
+                target="_blank"
+                rel="noreferrer"
+                className="text-[#5ca8f6] underline"
+              >
+                Supabase SQL Editor
+              </a>
+              &apos;ga tashlab bir marta <strong>Run</strong> bosing.
             </p>
           </div>
 

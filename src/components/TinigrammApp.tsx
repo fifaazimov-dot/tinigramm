@@ -1,11 +1,15 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { RealtimeChannel } from "@supabase/supabase-js";
 import {
   ArrowLeft,
   CheckCheck,
   Database,
   Edit3,
+  Globe,
+  Info,
+  Megaphone,
   MessageSquarePlus,
   Mic,
   Moon,
@@ -15,31 +19,39 @@ import {
   Smile,
   Sun,
   Trash2,
+  UserPlus,
   Users,
   X,
 } from "lucide-react";
+import { AuthModal } from "@/components/AuthModal";
+import { Avatar } from "@/components/Avatar";
+import { ContactsModal } from "@/components/ContactsModal";
+import { EmojiPicker } from "@/components/EmojiPicker";
 import { NewRoomModal } from "@/components/NewRoomModal";
+import { ProfileModal } from "@/components/ProfileModal";
+import { RoomInfoModal } from "@/components/RoomInfoModal";
 import { SupabaseModal } from "@/components/SupabaseModal";
 import { VoiceMessagePlayer } from "@/components/VoiceMessagePlayer";
-import { WelcomeModal } from "@/components/WelcomeModal";
+import { STORAGE_KEYS, formatDuration, formatTime } from "@/lib/constants";
 import {
-  QUICK_EMOJIS,
-  STORAGE_KEYS,
-  formatDuration,
-  formatTime,
-  getInitials,
-} from "@/lib/constants";
-import {
-  createRoom,
+  createGroupOrChannel,
   deleteMessage,
   fetchMessages,
-  fetchRooms,
-  getLocalMessages,
+  fetchMyChats,
+  joinRoom,
+  leaveRoom,
+  restoreSession,
   sendMessage,
   sendVoiceMessage,
 } from "@/lib/chat-service";
 import { getSupabaseClient } from "@/lib/supabase";
-import type { ChatMessage, ChatRoom, ChatUser, ConnectionMode } from "@/types/chat";
+import type {
+  ChatMessage,
+  ChatPeer,
+  ChatRoom,
+  ChatUser,
+  ConnectionMode,
+} from "@/types/chat";
 
 function formatDateHeading(isoString: string): string {
   const date = new Date(isoString);
@@ -59,16 +71,16 @@ function formatDateHeading(isoString: string): string {
 export function TinigrammApp() {
   const [hydrated, setHydrated] = useState(false);
   const [user, setUser] = useState<ChatUser | null>(null);
-  const [editingProfile, setEditingProfile] = useState(false);
+  const [mode, setMode] = useState<ConnectionMode>("local");
   const [isDark, setIsDark] = useState(true);
 
   const [rooms, setRooms] = useState<ChatRoom[]>([]);
-  const [activeRoomId, setActiveRoomId] = useState<string>("umumiy");
+  const [contacts, setContacts] = useState<ChatPeer[]>([]);
+  const [activeRoomId, setActiveRoomId] = useState<string>("");
   const [mobileChatOpen, setMobileChatOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [lastMessageByRoom, setLastMessageByRoom] = useState<Record<string, ChatMessage>>({});
   const [loadingMessages, setLoadingMessages] = useState(false);
 
   const [draft, setDraft] = useState("");
@@ -84,15 +96,18 @@ export function TinigrammApp() {
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
 
-  const [mode, setMode] = useState<ConnectionMode>("local");
   const [onlineCount, setOnlineCount] = useState<number>(1);
   const [statusError, setStatusError] = useState<string>("");
+  const [showProfileModal, setShowProfileModal] = useState(false);
+  const [showContactsModal, setShowContactsModal] = useState(false);
   const [showNewRoomModal, setShowNewRoomModal] = useState(false);
+  const [showRoomInfoModal, setShowRoomInfoModal] = useState(false);
   const [showSupabaseModal, setShowSupabaseModal] = useState(false);
   const [configVersion, setConfigVersion] = useState(0);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const roomChannelRef = useRef<RealtimeChannel | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
@@ -107,22 +122,30 @@ export function TinigrammApp() {
       process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim(),
   );
 
-  // Hydrate saved user & theme from localStorage
+  // Restore theme & authenticated session
   useEffect(() => {
+    let cancelled = false;
     try {
-      const savedUser = window.localStorage.getItem(STORAGE_KEYS.user);
-      if (savedUser) {
-        setUser(JSON.parse(savedUser) as ChatUser);
-      }
       const savedTheme = window.localStorage.getItem(STORAGE_KEYS.theme);
-      if (savedTheme === "light") {
-        setIsDark(false);
-      }
+      if (savedTheme === "light") setIsDark(false);
     } catch {
-      // Ignore storage errors
+      // Ignore
     }
-    setHydrated(true);
-  }, []);
+
+    void restoreSession().then((res) => {
+      if (cancelled) return;
+      setMode(res.mode);
+      setUser(res.user);
+      if (res.schemaOutdated) {
+        setStatusError("Supabase SQL skriptini yangilash kerak — pastdagi DB tugmasidan nusxalang.");
+      }
+      setHydrated(true);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [configVersion]);
 
   const toggleTheme = () => {
     setIsDark((prev) => {
@@ -136,56 +159,54 @@ export function TinigrammApp() {
     });
   };
 
-  const handleSaveUser = (nextUser: ChatUser) => {
-    setUser(nextUser);
-    setEditingProfile(false);
-    try {
-      window.localStorage.setItem(STORAGE_KEYS.user, JSON.stringify(nextUser));
-    } catch {
-      // Ignore
+  const loadChats = useCallback(async () => {
+    if (!user) return;
+    const res = await fetchMyChats(user);
+    if (res.error) {
+      setStatusError(res.error);
+      return;
     }
-  };
-
-  const loadRooms = useCallback(async () => {
-    const res = await fetchRooms();
     setRooms(res.rooms);
-    setMode(res.mode);
-    setStatusError(res.error ?? "");
+    setContacts(res.contacts);
+    setActiveRoomId((prev) => {
+      if (prev && res.rooms.some((r) => r.id === prev)) return prev;
+      return res.rooms[0]?.id ?? "";
+    });
+  }, [user]);
 
-    if (res.rooms.length > 0) {
-      setActiveRoomId((prev) =>
-        res.rooms.some((r) => r.id === prev) ? prev : res.rooms[0].id,
-      );
-    }
-
-    if (res.mode === "local") {
-      const allLocal = getLocalMessages();
-      const map: Record<string, ChatMessage> = {};
-      for (const msg of allLocal) {
-        map[msg.room_id] = msg;
-      }
-      setLastMessageByRoom(map);
-    }
-  }, []);
-
+  // Handle ?join=<roomId> invite link automatically after login
   useEffect(() => {
-    if (!hydrated) return;
-    void loadRooms();
-  }, [hydrated, configVersion, loadRooms]);
+    if (!hydrated || !user) return;
+    const params = new URLSearchParams(window.location.search);
+    const joinId = params.get("join")?.trim();
+    if (joinId) {
+      window.history.replaceState({}, "", window.location.pathname);
+      void joinRoom(joinId).then(async (res) => {
+        if (res.error) setStatusError(res.error);
+        await loadChats();
+        if (!res.error) {
+          setActiveRoomId(joinId);
+          setMobileChatOpen(true);
+        }
+      });
+      return;
+    }
+    void loadChats();
+  }, [hydrated, user, configVersion, loadChats]);
 
   // Load messages for active room
   useEffect(() => {
-    if (!hydrated || !activeRoomId) return;
+    if (!hydrated || !user || !activeRoomId) {
+      setMessages([]);
+      return;
+    }
     let cancelled = false;
     setLoadingMessages(true);
+    setReplyTo(null);
 
     void fetchMessages(activeRoomId).then((res) => {
       if (cancelled) return;
       setMessages(res.messages);
-      if (res.messages.length > 0) {
-        const latest = res.messages[res.messages.length - 1];
-        setLastMessageByRoom((prev) => ({ ...prev, [activeRoomId]: latest }));
-      }
       if (res.error) setStatusError(res.error);
       setLoadingMessages(false);
     });
@@ -193,16 +214,33 @@ export function TinigrammApp() {
     return () => {
       cancelled = true;
     };
-  }, [hydrated, activeRoomId, mode, configVersion]);
+  }, [hydrated, user, activeRoomId, configVersion]);
 
-  // Scroll to bottom when messages change
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages.length, activeRoomId]);
 
-  // Realtime subscription (Supabase or BroadcastChannel)
+  // User-level Realtime notifications (when someone starts a DM or adds you to a group/channel)
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || !user || mode !== "supabase") return;
+    const client = getSupabaseClient();
+    if (!client) return;
+
+    const userChannel = client
+      .channel(`tinigramm-user-${user.id}`)
+      .on("broadcast", { event: "room_added" }, () => {
+        void loadChats();
+      })
+      .subscribe();
+
+    return () => {
+      void client.removeChannel(userChannel);
+    };
+  }, [hydrated, user, mode, loadChats]);
+
+  // Active room Realtime Broadcast + Presence (or Local BroadcastChannel)
+  useEffect(() => {
+    if (!hydrated || !user || !activeRoomId) return;
 
     const client = getSupabaseClient();
     if (!client || mode !== "supabase") {
@@ -214,29 +252,12 @@ export function TinigrammApp() {
           | { type: "delete"; messageId: string; roomId: string }
           | { type: "room"; room: ChatRoom };
         if (payload.type === "room") {
-          setRooms((prev) =>
-            prev.some((r) => r.id === payload.room.id) ? prev : [...prev, payload.room],
-          );
+          void loadChats();
         } else if (payload.type === "delete") {
-          setMessages((prev) => {
-            const next = prev.filter((m) => m.id !== payload.messageId);
-            if (payload.roomId === activeRoomId) {
-              setLastMessageByRoom((last) => {
-                if (last[payload.roomId]?.id !== payload.messageId) return last;
-                const updated = { ...last };
-                const latest = next[next.length - 1];
-                if (latest) updated[payload.roomId] = latest;
-                else delete updated[payload.roomId];
-                return updated;
-              });
-            }
-            return next;
-          });
+          setMessages((prev) => prev.filter((m) => m.id !== payload.messageId));
+          void loadChats();
         } else if (payload.type === "message") {
-          setLastMessageByRoom((prev) => ({
-            ...prev,
-            [payload.message.room_id]: payload.message,
-          }));
+          void loadChats();
           if (payload.message.room_id === activeRoomId) {
             setMessages((prev) =>
               prev.some((m) => m.id === payload.message.id)
@@ -252,77 +273,62 @@ export function TinigrammApp() {
     const channel = client
       .channel(`tinigramm-room-${activeRoomId}`, {
         config: {
-          presence: { key: user?.id || "anon" },
+          broadcast: { self: false },
+          presence: { key: user.id },
         },
       })
-      .on(
-        "postgres_changes",
-        { event: "INSERT", schema: "public", table: "messages" },
-        (payload) => {
-          const newMsg = payload.new as ChatMessage;
-          setLastMessageByRoom((prev) => ({ ...prev, [newMsg.room_id]: newMsg }));
-          if (newMsg.room_id === activeRoomId) {
-            setMessages((prev) =>
-              prev.some((m) => m.id === newMsg.id) ? prev : [...prev, newMsg],
-            );
-          }
-        },
-      )
-      .on(
-        "postgres_changes",
-        { event: "DELETE", schema: "public", table: "messages" },
-        (payload) => {
-          const deletedId = (payload.old as { id?: string } | null)?.id;
-          if (!deletedId) return;
-          setMessages((prev) => {
-            const next = prev.filter((m) => m.id !== deletedId);
-            setLastMessageByRoom((last) => {
-              const updated = { ...last };
-              for (const [roomId, msg] of Object.entries(updated)) {
-                if (msg.id === deletedId) {
-                  if (roomId === activeRoomId && next.length > 0) {
-                    updated[roomId] = next[next.length - 1];
-                  } else {
-                    delete updated[roomId];
-                  }
-                }
-              }
-              return updated;
-            });
-            return next;
-          });
-          setReplyTo((prev) => (prev?.id === deletedId ? null : prev));
-        },
-      )
-      .on(
-        "postgres_changes",
-        { event: "INSERT", schema: "public", table: "rooms" },
-        (payload) => {
-          const newRoom = payload.new as ChatRoom;
-          setRooms((prev) =>
-            prev.some((r) => r.id === newRoom.id) ? prev : [...prev, newRoom],
+      .on("broadcast", { event: "message_created" }, ({ payload }) => {
+        const newMsg = (payload as { message?: ChatMessage })?.message;
+        if (!newMsg) return;
+        setRooms((prev) =>
+          prev.map((r) =>
+            r.id === newMsg.room_id ? { ...r, last_message: newMsg } : r,
+          ),
+        );
+        if (newMsg.room_id === activeRoomId) {
+          setMessages((prev) =>
+            prev.some((m) => m.id === newMsg.id) ? prev : [...prev, newMsg],
           );
-        },
-      )
+        }
+      })
+      .on("broadcast", { event: "message_deleted" }, ({ payload }) => {
+        const deletedId = (payload as { messageId?: string })?.messageId;
+        if (!deletedId) return;
+        setMessages((prev) => prev.filter((m) => m.id !== deletedId));
+        setReplyTo((prev) => (prev?.id === deletedId ? null : prev));
+        void loadChats();
+      })
       .on("presence", { event: "sync" }, () => {
         const state = channel.presenceState();
-        const count = Object.keys(state).length;
-        setOnlineCount(Math.max(1, count));
+        setOnlineCount(Math.max(1, Object.keys(state).length));
       })
       .subscribe(async (status) => {
-        if (status === "SUBSCRIBED" && user) {
+        if (status === "SUBSCRIBED") {
           await channel.track({ name: user.name, room: activeRoomId });
         }
       });
 
+    roomChannelRef.current = channel;
     return () => {
+      roomChannelRef.current = null;
       void client.removeChannel(channel);
     };
-  }, [hydrated, mode, activeRoomId, user, configVersion]);
+  }, [hydrated, user, mode, activeRoomId, loadChats]);
 
   const activeRoom = useMemo(
     () => rooms.find((r) => r.id === activeRoomId) ?? rooms[0] ?? null,
     [rooms, activeRoomId],
+  );
+
+  const canWriteInActiveRoom = useMemo(() => {
+    if (!activeRoom) return false;
+    if (activeRoom.kind !== "channel") return true;
+    return activeRoom.my_role === "owner" || activeRoom.my_role === "admin";
+  }, [activeRoom]);
+
+  const isInUmumiy = useMemo(
+    () => rooms.some((r) => r.id === "umumiy"),
+    [rooms],
   );
 
   const filteredRooms = useMemo(() => {
@@ -335,8 +341,34 @@ export function TinigrammApp() {
     );
   }, [rooms, searchQuery]);
 
+  const notifyUserRoomAdded = async (targetUserId: string, roomId: string) => {
+    const client = getSupabaseClient();
+    if (!client || mode !== "supabase") return;
+    const ch = client.channel(`tinigramm-user-${targetUserId}`);
+    await ch.httpSend("room_added", { roomId });
+    await client.removeChannel(ch);
+  };
+
+  const broadcastMessageCreated = async (msg: ChatMessage) => {
+    if (mode !== "supabase" || !roomChannelRef.current) return;
+    await roomChannelRef.current.send({
+      type: "broadcast",
+      event: "message_created",
+      payload: { message: msg },
+    });
+  };
+
+  const broadcastMessageDeleted = async (messageId: string) => {
+    if (mode !== "supabase" || !roomChannelRef.current) return;
+    await roomChannelRef.current.send({
+      type: "broadcast",
+      event: "message_deleted",
+      payload: { messageId },
+    });
+  };
+
   const handleSend = async () => {
-    if (!user || !activeRoom || sending) return;
+    if (!user || !activeRoom || sending || !canWriteInActiveRoom) return;
     const text = draft.trim();
     if (!text) return;
 
@@ -365,15 +397,24 @@ export function TinigrammApp() {
 
     if (res.message) {
       const sent = res.message;
-      setLastMessageByRoom((prev) => ({ ...prev, [sent.room_id]: sent }));
       setMessages((prev) =>
         prev.some((m) => m.id === sent.id) ? prev : [...prev, sent],
       );
+      setRooms((prev) =>
+        prev.map((r) =>
+          r.id === sent.room_id ? { ...r, last_message: sent } : r,
+        ),
+      );
+      void broadcastMessageCreated(sent);
     }
   };
 
   const handleDeleteMessage = async (msg: ChatMessage) => {
-    if (!user || msg.sender_id !== user.id || deletingId) return;
+    const isOwnerOfRoom =
+      activeRoom?.my_role === "owner" || activeRoom?.my_role === "admin";
+    if (!user || (msg.sender_id !== user.id && !isOwnerOfRoom) || deletingId) {
+      return;
+    }
     if (confirmDeleteId !== msg.id) {
       setConfirmDeleteId(msg.id);
       return;
@@ -392,19 +433,10 @@ export function TinigrammApp() {
       return;
     }
 
-    setMessages((prev) => {
-      const next = prev.filter((m) => m.id !== msg.id);
-      setLastMessageByRoom((last) => {
-        if (last[msg.room_id]?.id !== msg.id) return last;
-        const updated = { ...last };
-        const latest = next[next.length - 1];
-        if (latest) updated[msg.room_id] = latest;
-        else delete updated[msg.room_id];
-        return updated;
-      });
-      return next;
-    });
+    setMessages((prev) => prev.filter((m) => m.id !== msg.id));
     setReplyTo((prev) => (prev?.id === msg.id ? null : prev));
+    void broadcastMessageDeleted(msg.id);
+    void loadChats();
   };
 
   useEffect(() => {
@@ -413,19 +445,40 @@ export function TinigrammApp() {
     return () => clearTimeout(timer);
   }, [confirmDeleteId]);
 
-  const handleCreateRoom = async (name: string, description: string) => {
+  const handleCreateRoom = async (
+    kind: "group" | "channel",
+    name: string,
+    description: string,
+  ) => {
     if (!user) return;
-    const res = await createRoom({ name, description, user });
-    if (res.error) {
-      throw new Error(res.error);
+    const res = await createGroupOrChannel({ kind, name, description, user });
+    if (res.error || !res.room) {
+      throw new Error(res.error || "Yaratishda xatolik.");
     }
-    if (res.room) {
-      const created = res.room;
-      setRooms((prev) =>
-        prev.some((r) => r.id === created.id) ? prev : [...prev, created],
-      );
-      setActiveRoomId(created.id);
-      setMobileChatOpen(true);
+    await loadChats();
+    setActiveRoomId(res.room.id);
+    setMobileChatOpen(true);
+  };
+
+  const handleJoinRoom = async (roomId: string) => {
+    const res = await joinRoom(roomId);
+    if (res.error) throw new Error(res.error);
+    await loadChats();
+    setActiveRoomId(roomId);
+    setMobileChatOpen(true);
+  };
+
+  const handleLeaveRoom = async (roomId: string) => {
+    const res = await leaveRoom(roomId);
+    if (res.error) {
+      setStatusError(res.error);
+      return;
+    }
+    const nextRooms = rooms.filter((r) => r.id !== roomId);
+    setRooms(nextRooms);
+    if (activeRoomId === roomId) {
+      setActiveRoomId(nextRooms[0]?.id ?? "");
+      setMobileChatOpen(false);
     }
   };
 
@@ -486,7 +539,9 @@ export function TinigrammApp() {
   }, [cleanupRecordingResources]);
 
   const startRecording = async () => {
-    if (!user || !activeRoom || isRecording || uploadingVoice) return;
+    if (!user || !activeRoom || !canWriteInActiveRoom || isRecording || uploadingVoice) {
+      return;
+    }
 
     if (
       typeof navigator === "undefined" ||
@@ -511,7 +566,6 @@ export function TinigrammApp() {
       });
       mediaStreamRef.current = stream;
 
-      // Live microphone waveform meter
       try {
         const AudioCtx =
           window.AudioContext ||
@@ -541,7 +595,7 @@ export function TinigrammApp() {
           meterFrameRef.current = requestAnimationFrame(updateMeter);
         }
       } catch {
-        // Ignore visualizer failure; recording continues normally
+        // Ignore visualizer failure
       }
 
       const preferredTypes = [
@@ -612,10 +666,15 @@ export function TinigrammApp() {
 
         if (res.message) {
           const sent = res.message;
-          setLastMessageByRoom((prev) => ({ ...prev, [sent.room_id]: sent }));
           setMessages((prev) =>
             prev.some((m) => m.id === sent.id) ? prev : [...prev, sent],
           );
+          setRooms((prev) =>
+            prev.map((r) =>
+              r.id === sent.room_id ? { ...r, last_message: sent } : r,
+            ),
+          );
+          void broadcastMessageCreated(sent);
         }
       };
 
@@ -695,13 +754,19 @@ export function TinigrammApp() {
           <div className="flex items-center gap-1">
             <button
               type="button"
-              onClick={() => setShowSupabaseModal(true)}
-              title="Supabase sozlamalari"
-              className={`rounded-full p-2 transition ${
-                isDark ? "text-slate-300 hover:bg-[#242f3d]" : "text-slate-600 hover:bg-slate-100"
-              }`}
+              onClick={() => setShowContactsModal(true)}
+              title="Kontaktlar va shaxsiy chat"
+              className="rounded-full bg-[#3390ec]/15 p-2 text-[#5ca8f6] transition hover:bg-[#3390ec]/25"
             >
-              <Database className="h-4 w-4" />
+              <UserPlus className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowNewRoomModal(true)}
+              title="Yangi guruh yoki kanal"
+              className="rounded-full bg-[#3390ec]/15 p-2 text-[#5ca8f6] transition hover:bg-[#3390ec]/25"
+            >
+              <MessageSquarePlus className="h-4 w-4" />
             </button>
             <button
               type="button"
@@ -715,11 +780,13 @@ export function TinigrammApp() {
             </button>
             <button
               type="button"
-              onClick={() => setShowNewRoomModal(true)}
-              title="Yangi chat yaratish"
-              className="rounded-full bg-[#3390ec]/15 p-2 text-[#5ca8f6] transition hover:bg-[#3390ec]/25"
+              onClick={() => setShowSupabaseModal(true)}
+              title="Supabase sozlamalari"
+              className={`rounded-full p-2 transition ${
+                isDark ? "text-slate-300 hover:bg-[#242f3d]" : "text-slate-600 hover:bg-slate-100"
+              }`}
             >
-              <MessageSquarePlus className="h-4 w-4" />
+              <Database className="h-4 w-4" />
             </button>
           </div>
         </div>
@@ -745,13 +812,31 @@ export function TinigrammApp() {
         {/* Room List */}
         <div className="flex-1 overflow-y-auto px-2 pb-2">
           {filteredRooms.length === 0 ? (
-            <p className="py-8 text-center text-xs text-slate-400">
-              Chat topilmadi
-            </p>
+            <div className="px-4 py-10 text-center text-xs text-slate-400">
+              <p className="mb-3">Hozircha chatlar yo&apos;q.</p>
+              <div className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowContactsModal(true)}
+                  className="rounded-xl bg-[#3390ec] px-3 py-2 text-xs font-semibold text-white"
+                >
+                  Kontakt qo&apos;shish
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowNewRoomModal(true)}
+                  className={`rounded-xl px-3 py-2 text-xs font-semibold ${
+                    isDark ? "bg-[#242f3d] text-slate-200" : "bg-slate-100 text-slate-700"
+                  }`}
+                >
+                  Guruh yoki Kanal ochish
+                </button>
+              </div>
+            </div>
           ) : (
             filteredRooms.map((room) => {
               const active = room.id === activeRoom?.id;
-              const lastMsg = lastMessageByRoom[room.id];
+              const lastMsg = room.last_message;
               return (
                 <button
                   key={room.id}
@@ -770,16 +855,25 @@ export function TinigrammApp() {
                         : "hover:bg-slate-100"
                   }`}
                 >
-                  <div
-                    className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white shadow-sm"
-                    style={{ backgroundColor: room.avatar_color }}
-                  >
-                    {getInitials(room.name)}
-                  </div>
+                  <Avatar
+                    name={room.name}
+                    color={room.avatar_color}
+                    avatarUrl={room.avatar_url}
+                    size="lg"
+                  />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-sm font-semibold">
-                        {room.name}
+                      <span className="flex min-w-0 items-center gap-1.5 text-sm font-semibold">
+                        {room.kind === "channel" && (
+                          <Megaphone className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                        )}
+                        {room.kind === "group" && (
+                          <Users className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                        )}
+                        {room.kind === "general" && (
+                          <Globe className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                        )}
+                        <span className="truncate">{room.name}</span>
                       </span>
                       {lastMsg && (
                         <span
@@ -826,24 +920,28 @@ export function TinigrammApp() {
               isDark ? "border-[#0b111a] bg-[#141d26]" : "border-slate-200 bg-slate-50"
             }`}
           >
-            <div className="flex min-w-0 items-center gap-2.5">
-              <div
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
-                style={{ backgroundColor: user.color }}
-              >
-                {getInitials(user.name)}
-              </div>
+            <button
+              type="button"
+              onClick={() => setShowProfileModal(true)}
+              className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+            >
+              <Avatar
+                name={user.name}
+                color={user.color}
+                avatarUrl={user.avatar_url}
+                size="md"
+              />
               <div className="min-w-0">
                 <p className="truncate text-sm font-semibold">{user.name}</p>
                 <p className={`truncate text-[11px] ${isDark ? "text-slate-400" : "text-slate-500"}`}>
-                  {user.username ? `@${user.username}` : "Onlayn"}
+                  {user.username ? `@${user.username}` : user.phone}
                 </p>
               </div>
-            </div>
+            </button>
             <button
               type="button"
-              onClick={() => setEditingProfile(true)}
-              title="Ismni o'zgartirish"
+              onClick={() => setShowProfileModal(true)}
+              title="Profil va sozlamalar"
               className={`rounded-lg p-2 transition ${
                 isDark ? "text-slate-400 hover:bg-[#242f3d] hover:text-white" : "text-slate-500 hover:bg-slate-200"
               }`}
@@ -881,39 +979,51 @@ export function TinigrammApp() {
             </button>
 
             {activeRoom && (
-              <>
-                <div
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
-                  style={{ backgroundColor: activeRoom.avatar_color }}
-                >
-                  {getInitials(activeRoom.name)}
-                </div>
+              <button
+                type="button"
+                onClick={() => setShowRoomInfoModal(true)}
+                className="flex min-w-0 items-center gap-3 text-left"
+              >
+                <Avatar
+                  name={activeRoom.name}
+                  color={activeRoom.avatar_color}
+                  avatarUrl={activeRoom.avatar_url}
+                  size="md"
+                />
                 <div className="min-w-0">
                   <h2 className="truncate text-sm font-semibold">
                     {activeRoom.name}
                   </h2>
                   <p className={`truncate text-xs ${isDark ? "text-slate-400" : "text-slate-500"}`}>
-                    {mode === "supabase"
-                      ? `${onlineCount} ta faol • ${activeRoom.description || "Realtime chat"}`
-                      : activeRoom.description || "Lokal chat xonasi"}
+                    {activeRoom.kind === "channel"
+                      ? `Kanal • ${activeRoom.member_count ?? 1} ta obunachi`
+                      : activeRoom.kind === "dm"
+                        ? activeRoom.description || "Shaxsiy chat"
+                        : mode === "supabase"
+                          ? `${onlineCount} ta onlayn • ${activeRoom.member_count ?? 1} ta a'zo`
+                          : activeRoom.description || "Guruh"}
                   </p>
                 </div>
-              </>
+              </button>
             )}
           </div>
 
-          <div className="flex items-center gap-2">
-            <span
-              className={`hidden items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium sm:inline-flex ${
-                mode === "supabase"
-                  ? "bg-emerald-500/15 text-emerald-400"
-                  : "bg-amber-500/15 text-amber-400"
-              }`}
-            >
-              <Users className="h-3.5 w-3.5" />
-              {mode === "supabase" ? "Jonli Supabase" : "Lokal Demo"}
-            </span>
-          </div>
+          {activeRoom && (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowRoomInfoModal(true)}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition ${
+                  isDark
+                    ? "bg-[#242f3d] text-slate-200 hover:bg-[#2d3b4c]"
+                    : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                }`}
+              >
+                <Info className="h-3.5 w-3.5" />
+                <span>Ma&apos;lumot / Chiqish</span>
+              </button>
+            </div>
+          )}
         </header>
 
         {/* Optional Status Warning */}
@@ -936,360 +1046,472 @@ export function TinigrammApp() {
             isDark ? "tg-wallpaper-dark" : "tg-wallpaper-light"
           }`}
         >
-          <div className="mx-auto flex max-w-3xl flex-col gap-1.5">
-            {loadingMessages ? (
-              <div className="py-12 text-center text-xs text-slate-400">
-                Xabarlar yuklanmoqda...
+          {!activeRoom ? (
+            <div className="flex h-full flex-col items-center justify-center text-center">
+              <div className="max-w-sm rounded-2xl bg-black/30 p-6 text-slate-200 backdrop-blur-sm">
+                <p className="text-sm font-semibold">Chat tanlanmagan</p>
+                <p className="mt-1.5 text-xs text-slate-400">
+                  Do&apos;stingiz bilan shaxsiy chat boshlang yoki yangi guruh/kanal yarating.
+                </p>
+                <div className="mt-4 flex justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowContactsModal(true)}
+                    className="rounded-xl bg-[#3390ec] px-3.5 py-2 text-xs font-semibold text-white"
+                  >
+                    Kontaktlar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowNewRoomModal(true)}
+                    className="rounded-xl bg-[#242f3d] px-3.5 py-2 text-xs font-semibold text-white"
+                  >
+                    Guruh / Kanal
+                  </button>
+                </div>
               </div>
-            ) : messages.length === 0 ? (
-              <div className="my-12 self-center rounded-2xl bg-black/25 px-5 py-3 text-center text-xs text-slate-300 backdrop-blur-sm">
-                Bu chatda hali xabar yo&apos;q. Birinchi bo&apos;lib yozing!
-              </div>
-            ) : (
-              messages.map((msg, idx) => {
-                const isMine = user ? msg.sender_id === user.id : false;
-                const prev = idx > 0 ? messages[idx - 1] : null;
-                const currentDay = formatDateHeading(msg.created_at);
-                const prevDay = prev ? formatDateHeading(prev.created_at) : "";
-                const showDate = currentDay !== prevDay;
-                const showAuthor =
-                  !isMine && (!prev || prev.sender_id !== msg.sender_id || showDate);
+            </div>
+          ) : (
+            <div className="mx-auto flex max-w-3xl flex-col gap-1.5">
+              {loadingMessages ? (
+                <div className="py-12 text-center text-xs text-slate-400">
+                  Xabarlar yuklanmoqda...
+                </div>
+              ) : messages.length === 0 ? (
+                <div className="my-12 self-center rounded-2xl bg-black/25 px-5 py-3 text-center text-xs text-slate-300 backdrop-blur-sm">
+                  Bu chatda hali xabar yo&apos;q. Birinchi bo&apos;lib yozing!
+                </div>
+              ) : (
+                messages.map((msg, idx) => {
+                  const isMine = user ? msg.sender_id === user.id : false;
+                  const canDelete =
+                    isMine ||
+                    activeRoom.my_role === "owner" ||
+                    activeRoom.my_role === "admin";
+                  const prev = idx > 0 ? messages[idx - 1] : null;
+                  const currentDay = formatDateHeading(msg.created_at);
+                  const prevDay = prev ? formatDateHeading(prev.created_at) : "";
+                  const showDate = currentDay !== prevDay;
+                  const showAuthor =
+                    !isMine && (!prev || prev.sender_id !== msg.sender_id || showDate);
 
-                return (
-                  <React.Fragment key={msg.id}>
-                    {showDate && currentDay && (
-                      <div className="my-2 self-center rounded-full bg-black/30 px-3 py-1 text-[11px] font-medium text-white/90 backdrop-blur-sm">
-                        {currentDay}
-                      </div>
-                    )}
-
-                    <div
-                      className={`group flex items-end gap-1.5 ${
-                        isMine ? "justify-end" : "justify-start"
-                      }`}
-                    >
-                      {!isMine && (
-                        <div className="w-8 shrink-0">
-                          {showAuthor && (
-                            <div
-                              className="flex h-8 w-8 items-center justify-center rounded-full text-[11px] font-bold text-white shadow"
-                              style={{ backgroundColor: msg.sender_color }}
-                            >
-                              {getInitials(msg.sender_name)}
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      {isMine && (
-                        <div className="mb-1 flex items-center gap-1 opacity-75 transition sm:opacity-0 sm:group-hover:opacity-100">
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteMessage(msg)}
-                            disabled={deletingId === msg.id}
-                            title={
-                              confirmDeleteId === msg.id
-                                ? "O'chirishni tasdiqlash"
-                                : "Xabarni o'chirish"
-                            }
-                            className={`flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium transition ${
-                              confirmDeleteId === msg.id
-                                ? "bg-rose-500 text-white shadow-sm"
-                                : "text-slate-400 hover:bg-black/25 hover:text-rose-400"
-                            }`}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            {confirmDeleteId === msg.id && <span>O&apos;chirish</span>}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setReplyTo(msg);
-                              textareaRef.current?.focus();
-                            }}
-                            title="Javob yozish"
-                            className="rounded-full p-1.5 text-slate-400 transition hover:bg-black/25 hover:text-white"
-                          >
-                            <Reply className="h-3.5 w-3.5" />
-                          </button>
+                  return (
+                    <React.Fragment key={msg.id}>
+                      {showDate && currentDay && (
+                        <div className="my-2 self-center rounded-full bg-black/30 px-3 py-1 text-[11px] font-medium text-white/90 backdrop-blur-sm">
+                          {currentDay}
                         </div>
                       )}
 
                       <div
-                        className={`relative max-w-[78%] rounded-2xl px-3.5 py-2 shadow-sm sm:max-w-[68%] ${
-                          isMine
-                            ? isDark
-                              ? "rounded-br-sm bg-[#2b5278] text-white"
-                              : "rounded-br-sm bg-[#effdde] text-slate-900"
-                            : isDark
-                              ? "rounded-bl-sm bg-[#182533] text-white"
-                              : "rounded-bl-sm bg-white text-slate-900"
+                        className={`group flex items-end gap-1.5 ${
+                          isMine ? "justify-end" : "justify-start"
                         }`}
                       >
-                        {showAuthor && (
-                          <p
-                            className="mb-0.5 text-xs font-semibold"
-                            style={{ color: msg.sender_color }}
-                          >
-                            {msg.sender_name}
-                          </p>
-                        )}
-
-                        {msg.reply_to_content && (
-                          <div
-                            className={`mb-1.5 rounded-lg border-l-2 px-2.5 py-1 text-xs ${
-                              isMine
-                                ? isDark
-                                  ? "border-[#64b5f6] bg-black/20"
-                                  : "border-[#4fae4e] bg-emerald-500/10"
-                                : isDark
-                                  ? "border-[#3390ec] bg-black/20"
-                                  : "border-[#3390ec] bg-slate-100"
-                            }`}
-                          >
-                            <p className="font-semibold text-[#64b5f6]">
-                              {msg.reply_to_sender || "Javob"}
-                            </p>
-                            <p className="truncate opacity-80">{msg.reply_to_content}</p>
+                        {!isMine && (
+                          <div className="w-8 shrink-0">
+                            {showAuthor && (
+                              <Avatar
+                                name={msg.sender_name}
+                                color={msg.sender_color}
+                                avatarUrl={msg.sender_avatar}
+                                size="sm"
+                              />
+                            )}
                           </div>
                         )}
 
-                        {msg.message_type === "voice" && msg.audio_url ? (
-                          <VoiceMessagePlayer
-                            messageId={msg.id}
-                            audioUrl={msg.audio_url}
-                            durationSec={msg.audio_duration ?? 1}
-                            isMine={isMine}
-                            isDark={isDark}
-                          />
-                        ) : (
-                          <p className="whitespace-pre-wrap break-words text-[14px] leading-relaxed">
-                            {msg.content}
-                          </p>
+                        {isMine && (
+                          <div className="mb-1 flex items-center gap-1 opacity-75 transition sm:opacity-0 sm:group-hover:opacity-100">
+                            {canDelete && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteMessage(msg)}
+                                disabled={deletingId === msg.id}
+                                title={
+                                  confirmDeleteId === msg.id
+                                    ? "O'chirishni tasdiqlash"
+                                    : "Xabarni o'chirish"
+                                }
+                                className={`flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium transition ${
+                                  confirmDeleteId === msg.id
+                                    ? "bg-rose-500 text-white shadow-sm"
+                                    : "text-slate-400 hover:bg-black/25 hover:text-rose-400"
+                                }`}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                {confirmDeleteId === msg.id && <span>O&apos;chirish</span>}
+                              </button>
+                            )}
+                            {canWriteInActiveRoom && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReplyTo(msg);
+                                  textareaRef.current?.focus();
+                                }}
+                                title="Javob yozish"
+                                className="rounded-full p-1.5 text-slate-400 transition hover:bg-black/25 hover:text-white"
+                              >
+                                <Reply className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
                         )}
 
                         <div
-                          className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${
+                          className={`relative max-w-[78%] rounded-2xl px-3.5 py-2 shadow-sm sm:max-w-[68%] ${
                             isMine
                               ? isDark
-                                ? "text-blue-200/75"
-                                : "text-emerald-700/75"
+                                ? "rounded-br-sm bg-[#2b5278] text-white"
+                                : "rounded-br-sm bg-[#effdde] text-slate-900"
                               : isDark
-                                ? "text-slate-400"
-                                : "text-slate-400"
+                                ? "rounded-bl-sm bg-[#182533] text-white"
+                                : "rounded-bl-sm bg-white text-slate-900"
                           }`}
                         >
-                          <span>{formatTime(msg.created_at)}</span>
-                          {isMine && <CheckCheck className="h-3.5 w-3.5" />}
-                        </div>
-                      </div>
+                          {showAuthor && (
+                            <p
+                              className="mb-0.5 text-xs font-semibold"
+                              style={{ color: msg.sender_color }}
+                            >
+                              {msg.sender_name}
+                            </p>
+                          )}
 
-                      {!isMine && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setReplyTo(msg);
-                            textareaRef.current?.focus();
-                          }}
-                          title="Javob yozish"
-                          className="mb-1 rounded-full p-1.5 text-slate-400 opacity-75 transition hover:bg-black/25 hover:text-white sm:opacity-0 sm:group-hover:opacity-100"
-                        >
-                          <Reply className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  </React.Fragment>
-                );
-              })
-            )}
-            <div ref={bottomRef} />
-          </div>
+                          {msg.reply_to_content && (
+                            <div
+                              className={`mb-1.5 rounded-lg border-l-2 px-2.5 py-1 text-xs ${
+                                isMine
+                                  ? isDark
+                                    ? "border-[#64b5f6] bg-black/20"
+                                    : "border-[#4fae4e] bg-emerald-500/10"
+                                  : isDark
+                                    ? "border-[#3390ec] bg-black/20"
+                                    : "border-[#3390ec] bg-slate-100"
+                              }`}
+                            >
+                              <p className="font-semibold text-[#64b5f6]">
+                                {msg.reply_to_sender || "Javob"}
+                              </p>
+                              <p className="truncate opacity-80">{msg.reply_to_content}</p>
+                            </div>
+                          )}
+
+                          {msg.message_type === "voice" && msg.audio_url ? (
+                            <VoiceMessagePlayer
+                              messageId={msg.id}
+                              audioUrl={msg.audio_url}
+                              durationSec={msg.audio_duration ?? 1}
+                              isMine={isMine}
+                              isDark={isDark}
+                            />
+                          ) : (
+                            <p className="whitespace-pre-wrap break-words text-[14px] leading-relaxed">
+                              {msg.content}
+                            </p>
+                          )}
+
+                          <div
+                            className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${
+                              isMine
+                                ? isDark
+                                  ? "text-blue-200/75"
+                                  : "text-emerald-700/75"
+                                : isDark
+                                  ? "text-slate-400"
+                                  : "text-slate-400"
+                            }`}
+                          >
+                            <span>{formatTime(msg.created_at)}</span>
+                            {isMine && <CheckCheck className="h-3.5 w-3.5" />}
+                          </div>
+                        </div>
+
+                        {!isMine && (
+                          <div className="mb-1 flex items-center gap-1 opacity-75 transition sm:opacity-0 sm:group-hover:opacity-100">
+                            {canWriteInActiveRoom && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReplyTo(msg);
+                                  textareaRef.current?.focus();
+                                }}
+                                title="Javob yozish"
+                                className="rounded-full p-1.5 text-slate-400 transition hover:bg-black/25 hover:text-white"
+                              >
+                                <Reply className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                            {canDelete && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteMessage(msg)}
+                                disabled={deletingId === msg.id}
+                                className={`flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium transition ${
+                                  confirmDeleteId === msg.id
+                                    ? "bg-rose-500 text-white shadow-sm"
+                                    : "text-slate-400 hover:bg-black/25 hover:text-rose-400"
+                                }`}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                {confirmDeleteId === msg.id && <span>O&apos;chirish</span>}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </React.Fragment>
+                  );
+                })
+              )}
+              <div ref={bottomRef} />
+            </div>
+          )}
         </div>
 
         {/* Message Composer */}
-        <footer
-          className={`shrink-0 border-t px-3 py-2.5 sm:px-5 ${
-            isDark
-              ? "border-[#0b111a] bg-[#17212b]"
-              : "border-slate-200 bg-white"
-          }`}
-        >
-          <div className="mx-auto max-w-3xl">
-            {replyTo && (
-              <div
-                className={`mb-2 flex items-center justify-between rounded-xl border-l-4 border-[#3390ec] px-3 py-1.5 text-xs ${
-                  isDark ? "bg-[#242f3d]" : "bg-slate-100"
-                }`}
-              >
-                <div className="min-w-0">
-                  <p className="font-semibold text-[#5ca8f6]">
-                    {replyTo.sender_name}ga javob
-                  </p>
-                  <p className="truncate opacity-80">
-                    {replyTo.message_type === "voice"
-                      ? "🎤 Ovozli xabar"
-                      : replyTo.content}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setReplyTo(null)}
-                  className="ml-2 rounded p-1 hover:bg-black/20"
-                  aria-label="Bekor qilish"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            )}
-
-            {isRecording ? (
-              <div className="flex items-center justify-between gap-3">
-                <button
-                  type="button"
-                  onClick={cancelRecording}
-                  title="Bekor qilish"
-                  className={`flex h-11 items-center gap-1.5 rounded-full px-3.5 text-xs font-medium transition ${
-                    isDark
-                      ? "bg-[#242f3d] text-rose-400 hover:bg-[#2f3d4f]"
-                      : "bg-slate-100 text-rose-600 hover:bg-slate-200"
-                  }`}
-                >
-                  <Trash2 className="h-4 w-4" />
-                  <span>Bekor</span>
-                </button>
-
-                <div className="flex flex-1 items-center justify-center gap-3 overflow-hidden">
-                  <span className="h-3 w-3 shrink-0 animate-pulse rounded-full bg-rose-500 shadow-[0_0_10px_rgba(244,63,94,0.8)]" />
-                  <span className="shrink-0 font-mono text-sm font-semibold tabular-nums">
-                    {formatDuration(recordingSeconds)}
+        {activeRoom && (
+          <footer
+            className={`shrink-0 border-t px-3 py-2.5 sm:px-5 ${
+              isDark
+                ? "border-[#0b111a] bg-[#17212b]"
+                : "border-slate-200 bg-white"
+            }`}
+          >
+            <div className="mx-auto max-w-3xl">
+              {!canWriteInActiveRoom ? (
+                <div className="flex items-center justify-between gap-3 py-1 text-xs text-slate-400">
+                  <span className="flex items-center gap-2">
+                    <Megaphone className="h-4 w-4 text-[#5ca8f6]" />
+                    Bu kanal — faqat kanal egasi xabar yozishi mumkin
                   </span>
-                  <div className="flex h-7 items-center gap-[3px]" aria-hidden="true">
-                    {recordingLevels.map((lvl, idx) => (
-                      <span
-                        key={idx}
-                        style={{ height: `${lvl}%` }}
-                        className="w-[3px] rounded-full bg-[#3390ec] transition-[height] duration-75"
-                      />
-                    ))}
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleLeaveRoom(activeRoom.id)}
+                    className="rounded-lg bg-rose-500/15 px-3 py-1.5 font-medium text-rose-400 hover:bg-rose-500/25"
+                  >
+                    Kanaldan chiqish
+                  </button>
                 </div>
-
-                <button
-                  type="button"
-                  onClick={finishAndSendRecording}
-                  aria-label="Ovozli xabarni yuborish"
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#3390ec] text-white shadow-md transition hover:bg-[#2b82d8]"
-                >
-                  <Send className="h-5 w-5 -translate-x-0.5 translate-y-0.5" />
-                </button>
-              </div>
-            ) : (
-              <div className="relative flex items-end gap-2">
-                {showEmojiPicker && (
-                  <div
-                    className={`absolute bottom-14 left-0 z-20 flex flex-wrap gap-1.5 rounded-2xl border p-2.5 shadow-xl ${
-                      isDark
-                        ? "border-[#2b3947] bg-[#1e2c3a]"
-                        : "border-slate-200 bg-white"
-                    }`}
-                  >
-                    {QUICK_EMOJIS.map((emoji) => (
+              ) : (
+                <>
+                  {replyTo && (
+                    <div
+                      className={`mb-2 flex items-center justify-between rounded-xl border-l-4 border-[#3390ec] px-3 py-1.5 text-xs ${
+                        isDark ? "bg-[#242f3d]" : "bg-slate-100"
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <p className="font-semibold text-[#5ca8f6]">
+                          {replyTo.sender_name}ga javob
+                        </p>
+                        <p className="truncate opacity-80">
+                          {replyTo.message_type === "voice"
+                            ? "🎤 Ovozli xabar"
+                            : replyTo.content}
+                        </p>
+                      </div>
                       <button
-                        key={emoji}
                         type="button"
-                        onClick={() => {
-                          setDraft((prev) => prev + emoji);
-                          textareaRef.current?.focus();
-                        }}
-                        className="rounded-lg p-1.5 text-lg transition hover:scale-110 hover:bg-white/10"
+                        onClick={() => setReplyTo(null)}
+                        className="ml-2 rounded p-1 hover:bg-black/20"
+                        aria-label="Bekor qilish"
                       >
-                        {emoji}
+                        <X className="h-4 w-4" />
                       </button>
-                    ))}
-                  </div>
-                )}
+                    </div>
+                  )}
 
-                <button
-                  type="button"
-                  onClick={() => setShowEmojiPicker((p) => !p)}
-                  title="Emoji"
-                  className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition ${
-                    isDark
-                      ? "text-slate-400 hover:bg-[#242f3d] hover:text-white"
-                      : "text-slate-500 hover:bg-slate-100"
-                  }`}
-                >
-                  <Smile className="h-5 w-5" />
-                </button>
+                  {isRecording ? (
+                    <div className="flex items-center justify-between gap-3">
+                      <button
+                        type="button"
+                        onClick={cancelRecording}
+                        title="Bekor qilish"
+                        className={`flex h-11 items-center gap-1.5 rounded-full px-3.5 text-xs font-medium transition ${
+                          isDark
+                            ? "bg-[#242f3d] text-rose-400 hover:bg-[#2f3d4f]"
+                            : "bg-slate-100 text-rose-600 hover:bg-slate-200"
+                        }`}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                        <span>Bekor</span>
+                      </button>
 
-                <textarea
-                  ref={textareaRef}
-                  rows={1}
-                  value={draft}
-                  onChange={(e) => {
-                    setDraft(e.target.value);
-                    e.target.style.height = "auto";
-                    e.target.style.height = `${Math.min(e.target.scrollHeight, 140)}px`;
-                  }}
-                  onKeyDown={handleKeyDown}
-                  placeholder={uploadingVoice ? "Ovozli xabar yuklanmoqda..." : "Xabar yozing..."}
-                  disabled={uploadingVoice}
-                  className={`max-h-[140px] min-h-[44px] flex-1 resize-none rounded-2xl px-4 py-2.5 text-sm outline-none disabled:opacity-60 ${
-                    isDark
-                      ? "bg-[#242f3d] text-white placeholder:text-slate-400"
-                      : "bg-slate-100 text-slate-900 placeholder:text-slate-400"
-                  }`}
-                />
+                      <div className="flex flex-1 items-center justify-center gap-3 overflow-hidden">
+                        <span className="h-3 w-3 shrink-0 animate-pulse rounded-full bg-rose-500 shadow-[0_0_10px_rgba(244,63,94,0.8)]" />
+                        <span className="shrink-0 font-mono text-sm font-semibold tabular-nums">
+                          {formatDuration(recordingSeconds)}
+                        </span>
+                        <div className="flex h-7 items-center gap-[3px]" aria-hidden="true">
+                          {recordingLevels.map((lvl, idx) => (
+                            <span
+                              key={idx}
+                              style={{ height: `${lvl}%` }}
+                              className="w-[3px] rounded-full bg-[#3390ec] transition-[height] duration-75"
+                            />
+                          ))}
+                        </div>
+                      </div>
 
-                {draft.trim() ? (
-                  <button
-                    type="button"
-                    onClick={() => void handleSend()}
-                    disabled={sending || uploadingVoice || !user}
-                    aria-label="Yuborish"
-                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#3390ec] text-white shadow-md transition hover:bg-[#2b82d8] disabled:cursor-not-allowed disabled:opacity-45"
-                  >
-                    <Send className="h-5 w-5 -translate-x-0.5 translate-y-0.5" />
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => void startRecording()}
-                    disabled={uploadingVoice || !user}
-                    title="Ovozli xabar yozish"
-                    aria-label="Ovozli xabar yozish"
-                    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition disabled:cursor-not-allowed disabled:opacity-45 ${
-                      uploadingVoice
-                        ? "animate-pulse bg-[#3390ec] text-white"
-                        : isDark
-                          ? "bg-[#242f3d] text-slate-300 hover:bg-[#3390ec] hover:text-white"
-                          : "bg-slate-100 text-slate-600 hover:bg-[#3390ec] hover:text-white"
-                    }`}
-                  >
-                    <Mic className="h-5 w-5" />
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        </footer>
+                      <button
+                        type="button"
+                        onClick={finishAndSendRecording}
+                        aria-label="Ovozli xabarni yuborish"
+                        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#3390ec] text-white shadow-md transition hover:bg-[#2b82d8]"
+                      >
+                        <Send className="h-5 w-5 -translate-x-0.5 translate-y-0.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="relative flex items-end gap-2">
+                      {showEmojiPicker && (
+                        <EmojiPicker
+                          isDark={isDark}
+                          onSelect={(emoji) => {
+                            setDraft((prev) => prev + emoji);
+                            textareaRef.current?.focus();
+                          }}
+                        />
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => setShowEmojiPicker((p) => !p)}
+                        title="Emoji"
+                        className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition ${
+                          showEmojiPicker
+                            ? "bg-[#3390ec]/20 text-[#5ca8f6]"
+                            : isDark
+                              ? "text-slate-400 hover:bg-[#242f3d] hover:text-white"
+                              : "text-slate-500 hover:bg-slate-100"
+                        }`}
+                      >
+                        <Smile className="h-5 w-5" />
+                      </button>
+
+                      <textarea
+                        ref={textareaRef}
+                        rows={1}
+                        value={draft}
+                        onChange={(e) => {
+                          setDraft(e.target.value);
+                          e.target.style.height = "auto";
+                          e.target.style.height = `${Math.min(e.target.scrollHeight, 140)}px`;
+                        }}
+                        onKeyDown={handleKeyDown}
+                        placeholder={
+                          uploadingVoice
+                            ? "Ovozli xabar yuklanmoqda..."
+                            : "Xabar yozing..."
+                        }
+                        disabled={uploadingVoice}
+                        className={`max-h-[140px] min-h-[44px] flex-1 resize-none rounded-2xl px-4 py-2.5 text-sm outline-none disabled:opacity-60 ${
+                          isDark
+                            ? "bg-[#242f3d] text-white placeholder:text-slate-400"
+                            : "bg-slate-100 text-slate-900 placeholder:text-slate-400"
+                        }`}
+                      />
+
+                      {draft.trim() ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleSend()}
+                          disabled={sending || uploadingVoice || !user}
+                          aria-label="Yuborish"
+                          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#3390ec] text-white shadow-md transition hover:bg-[#2b82d8] disabled:cursor-not-allowed disabled:opacity-45"
+                        >
+                          <Send className="h-5 w-5 -translate-x-0.5 translate-y-0.5" />
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void startRecording()}
+                          disabled={uploadingVoice || !user}
+                          title="Ovozli xabar yozish"
+                          aria-label="Ovozli xabar yozish"
+                          className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                            uploadingVoice
+                              ? "animate-pulse bg-[#3390ec] text-white"
+                              : isDark
+                                ? "bg-[#242f3d] text-slate-300 hover:bg-[#3390ec] hover:text-white"
+                                : "bg-slate-100 text-slate-600 hover:bg-[#3390ec] hover:text-white"
+                          }`}
+                        >
+                          <Mic className="h-5 w-5" />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </footer>
+        )}
       </main>
 
       {/* Modals */}
-      {(!user || editingProfile) && (
-        <WelcomeModal
-          initialUser={editingProfile ? user : null}
-          onComplete={handleSaveUser}
-          onCancel={editingProfile && user ? () => setEditingProfile(false) : undefined}
+      {!user && (
+        <AuthModal
           isDark={isDark}
+          onSuccess={(authedUser) => setUser(authedUser)}
+          onOpenSupabaseModal={() => setShowSupabaseModal(true)}
         />
       )}
 
-      {showNewRoomModal && (
+      {user && showProfileModal && (
+        <ProfileModal
+          user={user}
+          isDark={isDark}
+          onUpdated={(updated) => setUser(updated)}
+          onLoggedOut={() => {
+            setUser(null);
+            setRooms([]);
+            setMessages([]);
+            setActiveRoomId("");
+            setMobileChatOpen(false);
+          }}
+          onClose={() => setShowProfileModal(false)}
+        />
+      )}
+
+      {user && showContactsModal && (
+        <ContactsModal
+          contacts={contacts}
+          isDark={isDark}
+          onStartedChat={(room) => {
+            void loadChats();
+            setActiveRoomId(room.id);
+            setMobileChatOpen(true);
+            if (room.peer?.id) {
+              void notifyUserRoomAdded(room.peer.id, room.id);
+            }
+          }}
+          onClose={() => setShowContactsModal(false)}
+        />
+      )}
+
+      {user && showNewRoomModal && (
         <NewRoomModal
           isDark={isDark}
+          isInUmumiy={isInUmumiy}
           onCreate={handleCreateRoom}
+          onJoinByCode={handleJoinRoom}
           onClose={() => setShowNewRoomModal(false)}
+        />
+      )}
+
+      {user && showRoomInfoModal && activeRoom && (
+        <RoomInfoModal
+          room={activeRoom}
+          isDark={isDark}
+          onMemberAdded={(targetUserId) => {
+            void loadChats();
+            void notifyUserRoomAdded(targetUserId, activeRoom.id);
+          }}
+          onLeaveRoom={handleLeaveRoom}
+          onClose={() => setShowRoomInfoModal(false)}
         />
       )}
 
