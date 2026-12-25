@@ -1,9 +1,6 @@
 -- Tinigramm: Telegram-style Realtime Chat Schema for Supabase
--- Run this script in Supabase Dashboard -> SQL Editor
+-- Applied to project vgdlbfukvqjlcrmchjij
 
-create extension if not exists pgcrypto;
-
--- 1. Rooms / Chats table
 create table if not exists public.rooms (
   id text primary key,
   name text not null check (char_length(trim(name)) between 1 and 60),
@@ -13,7 +10,6 @@ create table if not exists public.rooms (
   created_at timestamptz not null default now()
 );
 
--- 2. Messages table
 create table if not exists public.messages (
   id uuid primary key default gen_random_uuid(),
   room_id text not null references public.rooms(id) on delete cascade,
@@ -30,7 +26,13 @@ create table if not exists public.messages (
 create index if not exists messages_room_created_idx
   on public.messages (room_id, created_at asc);
 
--- 3. Enable Row Level Security (public chat rooms with length validation)
+create index if not exists messages_reply_to_id_idx
+  on public.messages (reply_to_id)
+  where reply_to_id is not null;
+
+grant usage on schema public to anon, authenticated;
+grant select, insert on table public.rooms, public.messages to anon, authenticated;
+
 alter table public.rooms enable row level security;
 alter table public.messages enable row level security;
 
@@ -57,11 +59,11 @@ create policy "Public can send messages"
   on public.messages for insert
   to anon, authenticated
   with check (
-    char_length(trim(sender_name)) between 1 and 50
+    char_length(trim(sender_id)) between 1 and 80
+    and char_length(trim(sender_name)) between 1 and 50
     and char_length(trim(content)) between 1 and 4000
   );
 
--- 4. Enable Realtime updates
 do $$
 begin
   alter publication supabase_realtime add table public.rooms;
@@ -76,7 +78,6 @@ exception
   when duplicate_object then null;
 end $$;
 
--- 5. Seed initial Tinigramm rooms
 insert into public.rooms (id, name, description, avatar_color, created_by)
 values
   ('umumiy', 'Umumiy Chat', 'Barcha foydalanuvchilar uchun umumiy suhbat xonasi', '#3390ec', 'Tinigramm'),
