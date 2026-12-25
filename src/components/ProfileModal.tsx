@@ -173,7 +173,7 @@ export function ProfileModal({
 
           <div>
             <label className={`mb-1 block text-xs font-semibold ${isDark ? "text-slate-400" : "text-slate-500"}`}>
-              Username (ixtiyoriy)
+              Username (har kimda takrorlanmas bo&apos;ladi)
             </label>
             <div className="relative">
               <span className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-sm text-slate-400">
@@ -184,7 +184,7 @@ export function ProfileModal({
                 maxLength={30}
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="username"
+                placeholder="Noyob username"
                 className={`w-full rounded-xl border py-2.5 pr-4 pl-8 text-sm outline-none ${
                   isDark
                     ? "border-[#2b3947] bg-[#0e1621] text-white focus:border-[#3390ec]"

@@ -82,6 +82,29 @@ function getLocalMembersMap(): Record<string, string[]> {
   return readLocalJson<Record<string, string[]>>(STORAGE_KEYS.localMembers, {});
 }
 
+function generateUniqueLocalUsername(
+  name: string,
+  accounts: LocalAccountRecord[],
+  excludeUserId?: string,
+): string {
+  const base =
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 16) || "user";
+  const prefix = base.length >= 2 ? base : "user";
+
+  while (true) {
+    const suffix = Math.random().toString(36).slice(2, 7);
+    const candidate = `${prefix}_${suffix}`;
+    const taken = accounts.some(
+      (a) => a.user.id !== excludeUserId && a.user.username === candidate,
+    );
+    if (!taken) return candidate;
+  }
+}
+
 function getLocalRoomsAll(): ChatRoom[] {
   const existing = readLocalJson<ChatRoom[]>(STORAGE_KEYS.localRooms, []);
   if (existing.length > 0) return existing;
@@ -163,6 +186,24 @@ export async function registerAccount(params: {
     if (accounts.some((a) => a.user.phone === phone)) {
       return { error: "Bu telefon raqam allaqachon ro'yxatdan o'tgan." };
     }
+    const requestedUsername = params.username
+      ?.trim()
+      .replace(/^@+/, "")
+      .toLowerCase();
+    if (requestedUsername) {
+      if (!/^[a-z0-9_]{3,30}$/.test(requestedUsername)) {
+        return {
+          error:
+            "Username faqat lotin harflari, raqam va _ dan (3-30 belgi) iborat bo'lishi kerak.",
+        };
+      }
+      if (accounts.some((a) => a.user.username === requestedUsername)) {
+        return { error: "Bu @username allaqachon band." };
+      }
+    }
+    const finalUsername =
+      requestedUsername || generateUniqueLocalUsername(cleanName, accounts);
+
     const user: ChatUser = {
       id:
         typeof crypto !== "undefined" && crypto.randomUUID
@@ -170,7 +211,7 @@ export async function registerAccount(params: {
           : `user-${Date.now()}`,
       phone,
       name: cleanName.slice(0, 50),
-      username: params.username?.trim().replace(/^@+/, "").toLowerCase() || null,
+      username: finalUsername,
       color: params.color,
       avatar_url: params.avatarUrl ?? null,
     };
@@ -281,14 +322,38 @@ export async function updateProfile(params: {
   if (!client) {
     const current = readLocalJson<ChatUser | null>(STORAGE_KEYS.localSessionUser, null);
     if (!current) return { error: "Sessiya topilmadi." };
+    const accounts = readLocalJson<LocalAccountRecord[]>(STORAGE_KEYS.localAccounts, []);
+    const requestedUsername = params.username
+      ?.trim()
+      .replace(/^@+/, "")
+      .toLowerCase();
+    if (requestedUsername) {
+      if (!/^[a-z0-9_]{3,30}$/.test(requestedUsername)) {
+        return {
+          error:
+            "Username faqat lotin harflari, raqam va _ dan (3-30 belgi) iborat bo'lishi kerak.",
+        };
+      }
+      if (
+        accounts.some(
+          (a) => a.user.id !== current.id && a.user.username === requestedUsername,
+        )
+      ) {
+        return { error: "Bu @username allaqachon band." };
+      }
+    }
+    const finalUsername =
+      requestedUsername ||
+      current.username ||
+      generateUniqueLocalUsername(params.name, accounts, current.id);
+
     const updated: ChatUser = {
       ...current,
       name: params.name.trim().slice(0, 50),
-      username: params.username?.trim().replace(/^@+/, "").toLowerCase() || null,
+      username: finalUsername,
       color: params.color,
       avatar_url: params.avatarUrl ?? null,
     };
-    const accounts = readLocalJson<LocalAccountRecord[]>(STORAGE_KEYS.localAccounts, []);
     writeLocalJson(
       STORAGE_KEYS.localAccounts,
       accounts.map((a) => (a.user.id === updated.id ? { ...a, user: updated } : a)),

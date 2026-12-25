@@ -241,6 +241,7 @@ declare
   v_phone text;
   v_name text;
   v_username text;
+  v_base_user text;
   v_color text;
   v_hash text;
   v_user_id uuid;
@@ -272,6 +273,18 @@ begin
 
   if v_username is not null and exists (select 1 from public.profiles where username = v_username) then
     raise exception 'Bu @username allaqachon band.';
+  end if;
+
+  -- If username was left blank, Tinigramm automatically assigns a guaranteed unique @username
+  if v_username is null then
+    v_base_user := trim(both '_' from left(regexp_replace(lower(v_name), '[^a-z0-9]+', '_', 'g'), 16));
+    if v_base_user = '' or char_length(v_base_user) < 2 then
+      v_base_user := 'user';
+    end if;
+    loop
+      v_username := left(v_base_user, 20) || '_' || left(replace(pg_catalog.gen_random_uuid()::text, '-', ''), 5);
+      exit when not exists (select 1 from public.profiles where username = v_username);
+    end loop;
   end if;
 
   v_color := coalesce(nullif(trim(p_color), ''), '#3390ec');
@@ -410,6 +423,7 @@ declare
   v_user_id uuid;
   v_name text;
   v_username text;
+  v_base_user text;
   v_color text;
   v_avatar text;
   v_profile jsonb;
@@ -429,6 +443,21 @@ begin
     select 1 from public.profiles where username = v_username and id <> v_user_id
   ) then
     raise exception 'Bu @username allaqachon band.';
+  end if;
+
+  -- Preserve or auto-generate unique username if left blank
+  if v_username is null then
+    select p.username into v_username from public.profiles p where p.id = v_user_id;
+    if v_username is null then
+      v_base_user := trim(both '_' from left(regexp_replace(lower(v_name), '[^a-z0-9]+', '_', 'g'), 16));
+      if v_base_user = '' or char_length(v_base_user) < 2 then
+        v_base_user := 'user';
+      end if;
+      loop
+        v_username := left(v_base_user, 20) || '_' || left(replace(pg_catalog.gen_random_uuid()::text, '-', ''), 5);
+        exit when not exists (select 1 from public.profiles where username = v_username);
+      end loop;
+    end if;
   end if;
 
   v_color := coalesce(nullif(trim(p_color), ''), '#3390ec');

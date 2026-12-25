@@ -254,7 +254,7 @@ export function AuthModal({
                     isDark ? "text-slate-400" : "text-slate-500"
                   }`}
                 >
-                  Username (ixtiyoriy)
+                  Username (ixtiyoriy — bo&apos;sh qoldirsangiz Tinigramm o&apos;zi noyob nom beradi)
                 </label>
                 <div className="relative">
                   <span className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-sm text-slate-400">
@@ -265,7 +265,7 @@ export function AuthModal({
                     maxLength={30}
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
-                    placeholder="azizbek_uz"
+                    placeholder="Bo'sh qoldirsangiz avtomatik qo'yiladi"
                     className={`w-full rounded-xl border py-2.5 pr-4 pl-8 text-sm outline-none transition ${
                       isDark
                         ? "border-[#2b3947] bg-[#0e1621] text-white placeholder:text-slate-500 focus:border-[#3390ec]"
