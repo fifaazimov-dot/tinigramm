@@ -7,21 +7,25 @@ import {
   Database,
   Edit3,
   MessageSquarePlus,
+  Mic,
   Moon,
   Reply,
   Search,
   Send,
   Smile,
   Sun,
+  Trash2,
   Users,
   X,
 } from "lucide-react";
 import { NewRoomModal } from "@/components/NewRoomModal";
 import { SupabaseModal } from "@/components/SupabaseModal";
+import { VoiceMessagePlayer } from "@/components/VoiceMessagePlayer";
 import { WelcomeModal } from "@/components/WelcomeModal";
 import {
   QUICK_EMOJIS,
   STORAGE_KEYS,
+  formatDuration,
   formatTime,
   getInitials,
 } from "@/lib/constants";
@@ -31,6 +35,7 @@ import {
   fetchRooms,
   getLocalMessages,
   sendMessage,
+  sendVoiceMessage,
 } from "@/lib/chat-service";
 import { getSupabaseClient } from "@/lib/supabase";
 import type { ChatMessage, ChatRoom, ChatUser, ConnectionMode } from "@/types/chat";
@@ -67,6 +72,9 @@ export function TinigrammApp() {
 
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [uploadingVoice, setUploadingVoice] = useState(false);
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
 
@@ -79,6 +87,12 @@ export function TinigrammApp() {
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordingStartRef = useRef<number>(0);
+  const recordingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const shouldSendRecordingRef = useRef<boolean>(false);
 
   const isEnvConfigured = Boolean(
     process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() &&
@@ -331,6 +345,158 @@ export function TinigrammApp() {
     }
   };
 
+  const cleanupRecordingResources = useCallback(() => {
+    if (recordingTimerRef.current) {
+      clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+    }
+    mediaRecorderRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      shouldSendRecordingRef.current = false;
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+        mediaRecorderRef.current.stop();
+      }
+      cleanupRecordingResources();
+    };
+  }, [cleanupRecordingResources]);
+
+  const finishAndSendRecording = useCallback(() => {
+    if (!mediaRecorderRef.current || mediaRecorderRef.current.state === "inactive") {
+      return;
+    }
+    shouldSendRecordingRef.current = true;
+    mediaRecorderRef.current.stop();
+  }, []);
+
+  const cancelRecording = useCallback(() => {
+    shouldSendRecordingRef.current = false;
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+      mediaRecorderRef.current.stop();
+    } else {
+      cleanupRecordingResources();
+      setIsRecording(false);
+      setRecordingSeconds(0);
+    }
+  }, [cleanupRecordingResources]);
+
+  const startRecording = async () => {
+    if (!user || !activeRoom || isRecording || uploadingVoice) return;
+
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === "undefined"
+    ) {
+      setStatusError(
+        "Brauzeringizda ovoz yozish qo'llab-quvvatlanmaydi (HTTPS ulanish kerak bo'lishi mumkin).",
+      );
+      return;
+    }
+
+    try {
+      setStatusError("");
+      setShowEmojiPicker(false);
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+
+      const preferredTypes = [
+        "audio/webm;codecs=opus",
+        "audio/webm",
+        "audio/mp4",
+        "audio/ogg;codecs=opus",
+      ];
+      const chosenMime = preferredTypes.find(
+        (type) =>
+          typeof MediaRecorder.isTypeSupported === "function" &&
+          MediaRecorder.isTypeSupported(type),
+      );
+
+      const recorder = chosenMime
+        ? new MediaRecorder(stream, { mimeType: chosenMime })
+        : new MediaRecorder(stream);
+
+      mediaRecorderRef.current = recorder;
+      audioChunksRef.current = [];
+      shouldSendRecordingRef.current = false;
+      recordingStartRef.current = Date.now();
+      setRecordingSeconds(0);
+      setIsRecording(true);
+
+      recorder.ondataavailable = (event: BlobEvent) => {
+        if (event.data && event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        const shouldSend = shouldSendRecordingRef.current;
+        const chunks = [...audioChunksRef.current];
+        const mimeType = recorder.mimeType || chosenMime || "audio/webm";
+        const elapsedSec = Math.max(
+          1,
+          Math.round((Date.now() - recordingStartRef.current) / 1000),
+        );
+
+        cleanupRecordingResources();
+        setIsRecording(false);
+        setRecordingSeconds(0);
+
+        if (!shouldSend || chunks.length === 0) return;
+
+        const audioBlob = new Blob(chunks, { type: mimeType });
+        setUploadingVoice(true);
+        const targetReply = replyTo;
+        setReplyTo(null);
+
+        const res = await sendVoiceMessage({
+          roomId: activeRoom.id,
+          user,
+          audioBlob,
+          durationSec: elapsedSec,
+          mimeType,
+          replyTo: targetReply,
+        });
+
+        setUploadingVoice(false);
+
+        if (res.error) {
+          setStatusError(res.error);
+          return;
+        }
+
+        if (res.message) {
+          const sent = res.message;
+          setLastMessageByRoom((prev) => ({ ...prev, [sent.room_id]: sent }));
+          setMessages((prev) =>
+            prev.some((m) => m.id === sent.id) ? prev : [...prev, sent],
+          );
+        }
+      };
+
+      recorder.start(250);
+      recordingTimerRef.current = setInterval(() => {
+        const secs = Math.floor((Date.now() - recordingStartRef.current) / 1000);
+        setRecordingSeconds(secs);
+        if (secs >= 300) {
+          finishAndSendRecording();
+        }
+      }, 250);
+    } catch {
+      cleanupRecordingResources();
+      setIsRecording(false);
+      setStatusError(
+        "Mikrofonga ruxsat berilmadi. Brauzer manzili yonidagi mikrofon ruxsatini yoqing.",
+      );
+    }
+  };
+
   if (!hydrated) {
     return (
       <div className="flex h-screen w-full items-center justify-center bg-[#0e1621] text-white">
@@ -500,7 +666,11 @@ export function TinigrammApp() {
                       }`}
                     >
                       {lastMsg
-                        ? `${lastMsg.sender_name}: ${lastMsg.content}`
+                        ? `${lastMsg.sender_name}: ${
+                            lastMsg.message_type === "voice"
+                              ? "🎤 Ovozli xabar"
+                              : lastMsg.content
+                          }`
                         : room.description || "Yangi xabarlar yo'q"}
                     </p>
                   </div>
@@ -711,9 +881,19 @@ export function TinigrammApp() {
                           </div>
                         )}
 
-                        <p className="whitespace-pre-wrap break-words text-[14px] leading-relaxed">
-                          {msg.content}
-                        </p>
+                        {msg.message_type === "voice" && msg.audio_url ? (
+                          <VoiceMessagePlayer
+                            messageId={msg.id}
+                            audioUrl={msg.audio_url}
+                            durationSec={msg.audio_duration ?? 1}
+                            isMine={isMine}
+                            isDark={isDark}
+                          />
+                        ) : (
+                          <p className="whitespace-pre-wrap break-words text-[14px] leading-relaxed">
+                            {msg.content}
+                          </p>
+                        )}
 
                         <div
                           className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${
@@ -770,7 +950,11 @@ export function TinigrammApp() {
                   <p className="font-semibold text-[#5ca8f6]">
                     {replyTo.sender_name}ga javob
                   </p>
-                  <p className="truncate opacity-80">{replyTo.content}</p>
+                  <p className="truncate opacity-80">
+                    {replyTo.message_type === "voice"
+                      ? "🎤 Ovozli xabar"
+                      : replyTo.content}
+                  </p>
                 </div>
                 <button
                   type="button"
@@ -783,72 +967,129 @@ export function TinigrammApp() {
               </div>
             )}
 
-            <div className="relative flex items-end gap-2">
-              {showEmojiPicker && (
-                <div
-                  className={`absolute bottom-14 left-0 z-20 flex flex-wrap gap-1.5 rounded-2xl border p-2.5 shadow-xl ${
+            {isRecording ? (
+              <div className="flex items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={cancelRecording}
+                  title="Bekor qilish"
+                  className={`flex h-11 items-center gap-1.5 rounded-full px-3.5 text-xs font-medium transition ${
                     isDark
-                      ? "border-[#2b3947] bg-[#1e2c3a]"
-                      : "border-slate-200 bg-white"
+                      ? "bg-[#242f3d] text-rose-400 hover:bg-[#2f3d4f]"
+                      : "bg-slate-100 text-rose-600 hover:bg-slate-200"
                   }`}
                 >
-                  {QUICK_EMOJIS.map((emoji) => (
-                    <button
-                      key={emoji}
-                      type="button"
-                      onClick={() => {
-                        setDraft((prev) => prev + emoji);
-                        textareaRef.current?.focus();
-                      }}
-                      className="rounded-lg p-1.5 text-lg transition hover:scale-110 hover:bg-white/10"
-                    >
-                      {emoji}
-                    </button>
-                  ))}
+                  <Trash2 className="h-4 w-4" />
+                  <span>Bekor</span>
+                </button>
+
+                <div className="flex flex-1 items-center justify-center gap-2.5">
+                  <span className="h-3 w-3 animate-pulse rounded-full bg-rose-500 shadow-[0_0_10px_rgba(244,63,94,0.8)]" />
+                  <span className="font-mono text-sm font-semibold tabular-nums">
+                    {formatDuration(recordingSeconds)}
+                  </span>
+                  <span className={`hidden text-xs sm:inline ${isDark ? "text-slate-400" : "text-slate-500"}`}>
+                    Ovoz yozilmoqda...
+                  </span>
                 </div>
-              )}
 
-              <button
-                type="button"
-                onClick={() => setShowEmojiPicker((p) => !p)}
-                title="Emoji"
-                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition ${
-                  isDark
-                    ? "text-slate-400 hover:bg-[#242f3d] hover:text-white"
-                    : "text-slate-500 hover:bg-slate-100"
-                }`}
-              >
-                <Smile className="h-5 w-5" />
-              </button>
+                <button
+                  type="button"
+                  onClick={finishAndSendRecording}
+                  aria-label="Ovozli xabarni yuborish"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#3390ec] text-white shadow-md transition hover:bg-[#2b82d8]"
+                >
+                  <Send className="h-5 w-5 -translate-x-0.5 translate-y-0.5" />
+                </button>
+              </div>
+            ) : (
+              <div className="relative flex items-end gap-2">
+                {showEmojiPicker && (
+                  <div
+                    className={`absolute bottom-14 left-0 z-20 flex flex-wrap gap-1.5 rounded-2xl border p-2.5 shadow-xl ${
+                      isDark
+                        ? "border-[#2b3947] bg-[#1e2c3a]"
+                        : "border-slate-200 bg-white"
+                    }`}
+                  >
+                    {QUICK_EMOJIS.map((emoji) => (
+                      <button
+                        key={emoji}
+                        type="button"
+                        onClick={() => {
+                          setDraft((prev) => prev + emoji);
+                          textareaRef.current?.focus();
+                        }}
+                        className="rounded-lg p-1.5 text-lg transition hover:scale-110 hover:bg-white/10"
+                      >
+                        {emoji}
+                      </button>
+                    ))}
+                  </div>
+                )}
 
-              <textarea
-                ref={textareaRef}
-                rows={1}
-                value={draft}
-                onChange={(e) => {
-                  setDraft(e.target.value);
-                  e.target.style.height = "auto";
-                  e.target.style.height = `${Math.min(e.target.scrollHeight, 140)}px`;
-                }}
-                onKeyDown={handleKeyDown}
-                placeholder="Xabar yozing..."
-                className={`max-h-[140px] min-h-[44px] flex-1 resize-none rounded-2xl px-4 py-2.5 text-sm outline-none ${
-                  isDark
-                    ? "bg-[#242f3d] text-white placeholder:text-slate-400"
-                    : "bg-slate-100 text-slate-900 placeholder:text-slate-400"
-                }`}
-              />
+                <button
+                  type="button"
+                  onClick={() => setShowEmojiPicker((p) => !p)}
+                  title="Emoji"
+                  className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition ${
+                    isDark
+                      ? "text-slate-400 hover:bg-[#242f3d] hover:text-white"
+                      : "text-slate-500 hover:bg-slate-100"
+                  }`}
+                >
+                  <Smile className="h-5 w-5" />
+                </button>
 
-              <button
-                type="button"
-                onClick={() => void handleSend()}
-                disabled={!draft.trim() || sending || !user}
-                aria-label="Yuborish"
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#3390ec] text-white shadow-md transition hover:bg-[#2b82d8] disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                <Send className="h-5 w-5 -translate-x-0.5 translate-y-0.5" />
-              </button>
-            </div>
+                <textarea
+                  ref={textareaRef}
+                  rows={1}
+                  value={draft}
+                  onChange={(e) => {
+                    setDraft(e.target.value);
+                    e.target.style.height = "auto";
+                    e.target.style.height = `${Math.min(e.target.scrollHeight, 140)}px`;
+                  }}
+                  onKeyDown={handleKeyDown}
+                  placeholder={uploadingVoice ? "Ovozli xabar yuklanmoqda..." : "Xabar yozing..."}
+                  disabled={uploadingVoice}
+                  className={`max-h-[140px] min-h-[44px] flex-1 resize-none rounded-2xl px-4 py-2.5 text-sm outline-none disabled:opacity-60 ${
+                    isDark
+                      ? "bg-[#242f3d] text-white placeholder:text-slate-400"
+                      : "bg-slate-100 text-slate-900 placeholder:text-slate-400"
+                  }`}
+                />
+
+                {draft.trim() ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleSend()}
+                    disabled={sending || uploadingVoice || !user}
+                    aria-label="Yuborish"
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#3390ec] text-white shadow-md transition hover:bg-[#2b82d8] disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    <Send className="h-5 w-5 -translate-x-0.5 translate-y-0.5" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void startRecording()}
+                    disabled={uploadingVoice || !user}
+                    title="Ovozli xabar yozish"
+                    aria-label="Ovozli xabar yozish"
+                    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                      uploadingVoice
+                        ? "animate-pulse bg-[#3390ec] text-white"
+                        : isDark
+                          ? "bg-[#242f3d] text-slate-300 hover:bg-[#3390ec] hover:text-white"
+                          : "bg-slate-100 text-slate-600 hover:bg-[#3390ec] hover:text-white"
+                    }`}
+                  >
+                    <Mic className="h-5 w-5" />
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </footer>
       </main>

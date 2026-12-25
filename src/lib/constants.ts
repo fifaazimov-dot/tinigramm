@@ -72,6 +72,9 @@ export const INITIAL_MESSAGES: ChatMessage[] = [
     sender_color: "#3390ec",
     content:
       "Tinigramm'ga xush kelibsiz! Bu Telegram uslubidagi tezkor suhbat ilovasi. Xabar yozib ko'ring!",
+    message_type: "text",
+    audio_url: null,
+    audio_duration: null,
     reply_to_id: null,
     reply_to_sender: null,
     reply_to_content: null,
@@ -84,6 +87,9 @@ export const INITIAL_MESSAGES: ChatMessage[] = [
     sender_name: "Tinigramm",
     sender_color: "#8774e1",
     content: "Next.js, Supabase va Vercel loyihalari bo'yicha fikr almashing.",
+    message_type: "text",
+    audio_url: null,
+    audio_duration: null,
     reply_to_id: null,
     reply_to_sender: null,
     reply_to_content: null,
@@ -115,6 +121,13 @@ export function formatTime(isoString: string): string {
     minute: "2-digit",
     hour12: false,
   });
+}
+
+export function formatDuration(totalSeconds: number): string {
+  const safe = Math.max(0, Math.round(totalSeconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${mins}:${secs.toString().padStart(2, "0")}`;
 }
 
 export function slugifyRoomName(name: string): string {

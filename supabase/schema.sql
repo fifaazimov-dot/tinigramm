@@ -17,10 +17,17 @@ create table if not exists public.messages (
   sender_name text not null check (char_length(trim(sender_name)) between 1 and 50),
   sender_color text not null default '#5ca0f2',
   content text not null check (char_length(trim(content)) between 1 and 4000),
+  message_type text not null default 'text' check (message_type in ('text', 'voice')),
+  audio_url text,
+  audio_duration integer check (audio_duration is null or (audio_duration >= 0 and audio_duration <= 600)),
   reply_to_id uuid references public.messages(id) on delete set null,
   reply_to_sender text,
   reply_to_content text,
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  constraint messages_voice_payload_check check (
+    message_type = 'text'
+    or (message_type = 'voice' and audio_url is not null and char_length(trim(audio_url)) > 0)
+  )
 );
 
 create index if not exists messages_room_created_idx
@@ -62,6 +69,10 @@ create policy "Public can send messages"
     char_length(trim(sender_id)) between 1 and 80
     and char_length(trim(sender_name)) between 1 and 50
     and char_length(trim(content)) between 1 and 4000
+    and (
+      message_type = 'text'
+      or (message_type = 'voice' and audio_url is not null and char_length(trim(audio_url)) > 0)
+    )
   );
 
 do $$
@@ -77,6 +88,25 @@ begin
 exception
   when duplicate_object then null;
 end $$;
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'voice-messages',
+  'voice-messages',
+  true,
+  10485760,
+  array['audio/webm', 'audio/ogg', 'audio/mp4', 'audio/mpeg', 'audio/wav', 'audio/aac', 'audio/x-m4a']
+)
+on conflict (id) do update set
+  public = excluded.public,
+  file_size_limit = excluded.file_size_limit,
+  allowed_mime_types = excluded.allowed_mime_types;
+
+drop policy if exists "Public can upload voice messages" on storage.objects;
+create policy "Public can upload voice messages"
+  on storage.objects for insert
+  to anon, authenticated
+  with check (bucket_id = 'voice-messages');
 
 insert into public.rooms (id, name, description, avatar_color, created_by)
 values

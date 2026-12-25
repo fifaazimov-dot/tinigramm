@@ -14,6 +14,8 @@ export interface ChatRoom {
   created_at: string;
 }
 
+export type MessageType = "text" | "voice";
+
 export interface ChatMessage {
   id: string;
   room_id: string;
@@ -21,6 +23,9 @@ export interface ChatMessage {
   sender_name: string;
   sender_color: string;
   content: string;
+  message_type?: MessageType;
+  audio_url?: string | null;
+  audio_duration?: number | null;
   reply_to_id: string | null;
   reply_to_sender: string | null;
   reply_to_content: string | null;

@@ -24,6 +24,31 @@ function writeLocalJson<T>(key: string, value: T): void {
   window.localStorage.setItem(key, JSON.stringify(value));
 }
 
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      if (typeof reader.result === "string") {
+        resolve(reader.result);
+      } else {
+        reject(new Error("Audio ma'lumotini o'qib bo'lmadi."));
+      }
+    };
+    reader.onerror = () => reject(new Error("Audio o'qishda xatolik yuz berdi."));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function getAudioExtension(mimeType: string): string {
+  const base = mimeType.split(";")[0].trim().toLowerCase();
+  if (base.includes("mp4") || base.includes("m4a")) return "mp4";
+  if (base.includes("ogg")) return "ogg";
+  if (base.includes("mpeg")) return "mp3";
+  if (base.includes("wav")) return "wav";
+  if (base.includes("aac")) return "aac";
+  return "webm";
+}
+
 export function getLocalRooms(): ChatRoom[] {
   const existing = readLocalJson<ChatRoom[]>(STORAGE_KEYS.localRooms, []);
   if (existing.length > 0) return existing;
@@ -111,14 +136,24 @@ export async function sendMessage(params: {
     sender_name: params.user.name,
     sender_color: params.user.color,
     content: cleanContent,
+    message_type: "text" as const,
+    audio_url: null,
+    audio_duration: null,
     reply_to_id: params.replyTo?.id ?? null,
     reply_to_sender: params.replyTo?.sender_name ?? null,
-    reply_to_content: params.replyTo ? params.replyTo.content.slice(0, 140) : null,
+    reply_to_content: params.replyTo
+      ? params.replyTo.message_type === "voice"
+        ? "🎤 Ovozli xabar"
+        : params.replyTo.content.slice(0, 140)
+      : null,
   };
 
   if (!client) {
     const newMessage: ChatMessage = {
-      id: typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `msg-${Date.now()}`,
+      id:
+        typeof crypto !== "undefined" && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `msg-${Date.now()}`,
       ...payload,
       created_at: new Date().toISOString(),
     };
@@ -136,6 +171,111 @@ export async function sendMessage(params: {
 
   if (error) {
     return { error: `Xabar yuborilmadi: ${error.message}` };
+  }
+
+  return { message: data as ChatMessage };
+}
+
+export async function sendVoiceMessage(params: {
+  roomId: string;
+  user: ChatUser;
+  audioBlob: Blob;
+  durationSec: number;
+  mimeType: string;
+  replyTo?: ChatMessage | null;
+}): Promise<{ message?: ChatMessage; error?: string }> {
+  if (params.audioBlob.size === 0) {
+    return { error: "Ovozli xabar bo'sh bo'lib qoldi." };
+  }
+
+  const duration = Math.max(1, Math.min(600, Math.round(params.durationSec)));
+  const cleanMime = params.mimeType.split(";")[0].trim() || "audio/webm";
+  const client = getSupabaseClient();
+
+  const replyContent = params.replyTo
+    ? params.replyTo.message_type === "voice"
+      ? "🎤 Ovozli xabar"
+      : params.replyTo.content.slice(0, 140)
+    : null;
+
+  if (!client) {
+    try {
+      const dataUrl = await blobToDataUrl(params.audioBlob);
+      const newMessage: ChatMessage = {
+        id:
+          typeof crypto !== "undefined" && crypto.randomUUID
+            ? crypto.randomUUID()
+            : `voice-${Date.now()}`,
+        room_id: params.roomId,
+        sender_id: params.user.id,
+        sender_name: params.user.name,
+        sender_color: params.user.color,
+        content: "Ovozli xabar",
+        message_type: "voice",
+        audio_url: dataUrl,
+        audio_duration: duration,
+        reply_to_id: params.replyTo?.id ?? null,
+        reply_to_sender: params.replyTo?.sender_name ?? null,
+        reply_to_content: replyContent,
+        created_at: new Date().toISOString(),
+      };
+      const all = getLocalMessages();
+      writeLocalJson(STORAGE_KEYS.localMessages, [...all, newMessage]);
+      broadcastLocalChange({ type: "message", message: newMessage });
+      return { message: newMessage };
+    } catch (err) {
+      return {
+        error:
+          err instanceof Error ? err.message : "Ovozli xabarni saqlab bo'lmadi.",
+      };
+    }
+  }
+
+  const ext = getAudioExtension(cleanMime);
+  const uniqueId =
+    typeof crypto !== "undefined" && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const filePath = `${params.roomId}/${Date.now()}-${uniqueId}.${ext}`;
+
+  const { error: uploadError } = await client.storage
+    .from("voice-messages")
+    .upload(filePath, params.audioBlob, {
+      contentType: cleanMime,
+      cacheControl: "3600",
+      upsert: false,
+    });
+
+  if (uploadError) {
+    return { error: `Ovozli xabar yuklanmadi: ${uploadError.message}` };
+  }
+
+  const { data: urlData } = client.storage
+    .from("voice-messages")
+    .getPublicUrl(filePath);
+
+  const payload = {
+    room_id: params.roomId,
+    sender_id: params.user.id,
+    sender_name: params.user.name,
+    sender_color: params.user.color,
+    content: "Ovozli xabar",
+    message_type: "voice" as const,
+    audio_url: urlData.publicUrl,
+    audio_duration: duration,
+    reply_to_id: params.replyTo?.id ?? null,
+    reply_to_sender: params.replyTo?.sender_name ?? null,
+    reply_to_content: replyContent,
+  };
+
+  const { data, error } = await client
+    .from("messages")
+    .insert(payload)
+    .select("*")
+    .single();
+
+  if (error) {
+    return { error: `Ovozli xabar saqlanmadi: ${error.message}` };
   }
 
   return { message: data as ChatMessage };
