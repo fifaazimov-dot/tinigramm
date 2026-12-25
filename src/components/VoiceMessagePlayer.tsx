@@ -55,8 +55,18 @@ export function VoiceMessagePlayer({
         setDuration(audio.duration);
       }
     };
+    const onDurationChange = () => {
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        setDuration(audio.duration);
+      }
+    };
     const onTimeUpdate = () => {
       setCurrentTime(audio.currentTime);
+      setDuration((prev) =>
+        Number.isFinite(audio.duration) && audio.duration > 0
+          ? audio.duration
+          : Math.max(prev, audio.currentTime),
+      );
     };
     const onEnded = () => {
       setIsPlaying(false);
@@ -66,6 +76,7 @@ export function VoiceMessagePlayer({
     const onPlay = () => setIsPlaying(true);
 
     audio.addEventListener("loadedmetadata", onLoadedMetadata);
+    audio.addEventListener("durationchange", onDurationChange);
     audio.addEventListener("timeupdate", onTimeUpdate);
     audio.addEventListener("ended", onEnded);
     audio.addEventListener("pause", onPause);
@@ -73,6 +84,7 @@ export function VoiceMessagePlayer({
 
     return () => {
       audio.removeEventListener("loadedmetadata", onLoadedMetadata);
+      audio.removeEventListener("durationchange", onDurationChange);
       audio.removeEventListener("timeupdate", onTimeUpdate);
       audio.removeEventListener("ended", onEnded);
       audio.removeEventListener("pause", onPause);

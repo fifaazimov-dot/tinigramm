@@ -281,6 +281,46 @@ export async function sendVoiceMessage(params: {
   return { message: data as ChatMessage };
 }
 
+export async function deleteMessage(params: {
+  messageId: string;
+  senderId: string;
+}): Promise<{ error?: string }> {
+  const client = getSupabaseClient();
+  if (!client) {
+    const all = getLocalMessages();
+    const target = all.find(
+      (m) => m.id === params.messageId && m.sender_id === params.senderId,
+    );
+    if (!target) {
+      return { error: "Faqat o'zingiz yozgan xabarni o'chirishingiz mumkin." };
+    }
+    const next = all.filter((m) => m.id !== params.messageId);
+    writeLocalJson(STORAGE_KEYS.localMessages, next);
+    broadcastLocalChange({ type: "delete", messageId: params.messageId, roomId: target.room_id });
+    return {};
+  }
+
+  const { data, error } = await client
+    .from("messages")
+    .delete()
+    .eq("id", params.messageId)
+    .eq("sender_id", params.senderId)
+    .select("id");
+
+  if (error) {
+    return { error: `Xabar o'chirilmadi: ${error.message}` };
+  }
+
+  if (!data || data.length === 0) {
+    return {
+      error:
+        "Xabar o'chirilmadi (Supabase'da DELETE ruxsati yoqilmagan yoki bu sizning xabaringiz emas).",
+    };
+  }
+
+  return {};
+}
+
 export async function createRoom(params: {
   name: string;
   description: string;
@@ -327,6 +367,7 @@ export async function createRoom(params: {
 
 type LocalBroadcastEvent =
   | { type: "message"; message: ChatMessage }
+  | { type: "delete"; messageId: string; roomId: string }
   | { type: "room"; room: ChatRoom };
 
 export function broadcastLocalChange(event: LocalBroadcastEvent): void {

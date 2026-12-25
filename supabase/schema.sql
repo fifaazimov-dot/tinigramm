@@ -38,7 +38,8 @@ create index if not exists messages_reply_to_id_idx
   where reply_to_id is not null;
 
 grant usage on schema public to anon, authenticated;
-grant select, insert on table public.rooms, public.messages to anon, authenticated;
+grant select, insert on table public.rooms to anon, authenticated;
+grant select, insert, delete on table public.messages to anon, authenticated;
 
 alter table public.rooms enable row level security;
 alter table public.messages enable row level security;
@@ -74,6 +75,12 @@ create policy "Public can send messages"
       or (message_type = 'voice' and audio_url is not null and char_length(trim(audio_url)) > 0)
     )
   );
+
+drop policy if exists "Public can delete messages" on public.messages;
+create policy "Public can delete messages"
+  on public.messages for delete
+  to anon, authenticated
+  using (true);
 
 do $$
 begin

@@ -40,6 +40,7 @@ create policy "Public can read rooms" on public.rooms for select to anon, authen
 create policy "Public can create rooms" on public.rooms for insert to anon, authenticated with check (char_length(trim(name)) between 1 and 60);
 create policy "Public can read messages" on public.messages for select to anon, authenticated using (true);
 create policy "Public can send messages" on public.messages for insert to anon, authenticated with check (char_length(trim(sender_name)) between 1 and 50 and char_length(trim(content)) between 1 and 4000);
+create policy "Public can delete messages" on public.messages for delete to anon, authenticated using (true);
 
 alter publication supabase_realtime add table public.rooms;
 alter publication supabase_realtime add table public.messages;

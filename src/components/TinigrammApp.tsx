@@ -31,6 +31,7 @@ import {
 } from "@/lib/constants";
 import {
   createRoom,
+  deleteMessage,
   fetchMessages,
   fetchRooms,
   getLocalMessages,
@@ -74,8 +75,13 @@ export function TinigrammApp() {
   const [sending, setSending] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [recordingLevels, setRecordingLevels] = useState<number[]>(() =>
+    Array.from({ length: 18 }, () => 18),
+  );
   const [uploadingVoice, setUploadingVoice] = useState(false);
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
 
   const [mode, setMode] = useState<ConnectionMode>("local");
@@ -92,6 +98,8 @@ export function TinigrammApp() {
   const audioChunksRef = useRef<Blob[]>([]);
   const recordingStartRef = useRef<number>(0);
   const recordingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const meterFrameRef = useRef<number | null>(null);
   const shouldSendRecordingRef = useRef<boolean>(false);
 
   const isEnvConfigured = Boolean(
@@ -203,11 +211,27 @@ export function TinigrammApp() {
       bc.onmessage = (event: MessageEvent) => {
         const payload = event.data as
           | { type: "message"; message: ChatMessage }
+          | { type: "delete"; messageId: string; roomId: string }
           | { type: "room"; room: ChatRoom };
         if (payload.type === "room") {
           setRooms((prev) =>
             prev.some((r) => r.id === payload.room.id) ? prev : [...prev, payload.room],
           );
+        } else if (payload.type === "delete") {
+          setMessages((prev) => {
+            const next = prev.filter((m) => m.id !== payload.messageId);
+            if (payload.roomId === activeRoomId) {
+              setLastMessageByRoom((last) => {
+                if (last[payload.roomId]?.id !== payload.messageId) return last;
+                const updated = { ...last };
+                const latest = next[next.length - 1];
+                if (latest) updated[payload.roomId] = latest;
+                else delete updated[payload.roomId];
+                return updated;
+              });
+            }
+            return next;
+          });
         } else if (payload.type === "message") {
           setLastMessageByRoom((prev) => ({
             ...prev,
@@ -242,6 +266,32 @@ export function TinigrammApp() {
               prev.some((m) => m.id === newMsg.id) ? prev : [...prev, newMsg],
             );
           }
+        },
+      )
+      .on(
+        "postgres_changes",
+        { event: "DELETE", schema: "public", table: "messages" },
+        (payload) => {
+          const deletedId = (payload.old as { id?: string } | null)?.id;
+          if (!deletedId) return;
+          setMessages((prev) => {
+            const next = prev.filter((m) => m.id !== deletedId);
+            setLastMessageByRoom((last) => {
+              const updated = { ...last };
+              for (const [roomId, msg] of Object.entries(updated)) {
+                if (msg.id === deletedId) {
+                  if (roomId === activeRoomId && next.length > 0) {
+                    updated[roomId] = next[next.length - 1];
+                  } else {
+                    delete updated[roomId];
+                  }
+                }
+              }
+              return updated;
+            });
+            return next;
+          });
+          setReplyTo((prev) => (prev?.id === deletedId ? null : prev));
         },
       )
       .on(
@@ -322,6 +372,47 @@ export function TinigrammApp() {
     }
   };
 
+  const handleDeleteMessage = async (msg: ChatMessage) => {
+    if (!user || msg.sender_id !== user.id || deletingId) return;
+    if (confirmDeleteId !== msg.id) {
+      setConfirmDeleteId(msg.id);
+      return;
+    }
+
+    setConfirmDeleteId(null);
+    setDeletingId(msg.id);
+    const res = await deleteMessage({
+      messageId: msg.id,
+      senderId: user.id,
+    });
+    setDeletingId(null);
+
+    if (res.error) {
+      setStatusError(res.error);
+      return;
+    }
+
+    setMessages((prev) => {
+      const next = prev.filter((m) => m.id !== msg.id);
+      setLastMessageByRoom((last) => {
+        if (last[msg.room_id]?.id !== msg.id) return last;
+        const updated = { ...last };
+        const latest = next[next.length - 1];
+        if (latest) updated[msg.room_id] = latest;
+        else delete updated[msg.room_id];
+        return updated;
+      });
+      return next;
+    });
+    setReplyTo((prev) => (prev?.id === msg.id ? null : prev));
+  };
+
+  useEffect(() => {
+    if (!confirmDeleteId) return;
+    const timer = setTimeout(() => setConfirmDeleteId(null), 3000);
+    return () => clearTimeout(timer);
+  }, [confirmDeleteId]);
+
   const handleCreateRoom = async (name: string, description: string) => {
     if (!user) return;
     const res = await createRoom({ name, description, user });
@@ -349,6 +440,14 @@ export function TinigrammApp() {
     if (recordingTimerRef.current) {
       clearInterval(recordingTimerRef.current);
       recordingTimerRef.current = null;
+    }
+    if (meterFrameRef.current !== null) {
+      cancelAnimationFrame(meterFrameRef.current);
+      meterFrameRef.current = null;
+    }
+    if (audioContextRef.current) {
+      void audioContextRef.current.close().catch(() => {});
+      audioContextRef.current = null;
     }
     if (mediaStreamRef.current) {
       mediaStreamRef.current.getTracks().forEach((track) => track.stop());
@@ -403,8 +502,47 @@ export function TinigrammApp() {
     try {
       setStatusError("");
       setShowEmojiPicker(false);
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
       mediaStreamRef.current = stream;
+
+      // Live microphone waveform meter
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext })
+            .webkitAudioContext;
+        if (AudioCtx) {
+          const ctx = new AudioCtx();
+          const source = ctx.createMediaStreamSource(stream);
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 64;
+          source.connect(analyser);
+          audioContextRef.current = ctx;
+
+          const data = new Uint8Array(analyser.frequencyBinCount);
+          let lastSample = 0;
+          const updateMeter = (now: number) => {
+            if (now - lastSample >= 70) {
+              lastSample = now;
+              analyser.getByteFrequencyData(data);
+              const avg =
+                data.slice(0, 12).reduce((sum, val) => sum + val, 0) / 12;
+              const normalized = Math.min(100, Math.max(16, Math.round((avg / 140) * 100)));
+              setRecordingLevels((prev) => [...prev.slice(1), normalized]);
+            }
+            meterFrameRef.current = requestAnimationFrame(updateMeter);
+          };
+          meterFrameRef.current = requestAnimationFrame(updateMeter);
+        }
+      } catch {
+        // Ignore visualizer failure; recording continues normally
+      }
 
       const preferredTypes = [
         "audio/webm;codecs=opus",
@@ -427,6 +565,7 @@ export function TinigrammApp() {
       shouldSendRecordingRef.current = false;
       recordingStartRef.current = Date.now();
       setRecordingSeconds(0);
+      setRecordingLevels(Array.from({ length: 18 }, () => 18));
       setIsRecording(true);
 
       recorder.ondataavailable = (event: BlobEvent) => {
@@ -480,7 +619,7 @@ export function TinigrammApp() {
         }
       };
 
-      recorder.start(250);
+      recorder.start();
       recordingTimerRef.current = setInterval(() => {
         const secs = Math.floor((Date.now() - recordingStartRef.current) / 1000);
         setRecordingSeconds(secs);
@@ -825,7 +964,7 @@ export function TinigrammApp() {
                     )}
 
                     <div
-                      className={`group flex items-end gap-2 ${
+                      className={`group flex items-end gap-1.5 ${
                         isMine ? "justify-end" : "justify-start"
                       }`}
                     >
@@ -839,6 +978,40 @@ export function TinigrammApp() {
                               {getInitials(msg.sender_name)}
                             </div>
                           )}
+                        </div>
+                      )}
+
+                      {isMine && (
+                        <div className="mb-1 flex items-center gap-1 opacity-75 transition sm:opacity-0 sm:group-hover:opacity-100">
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteMessage(msg)}
+                            disabled={deletingId === msg.id}
+                            title={
+                              confirmDeleteId === msg.id
+                                ? "O'chirishni tasdiqlash"
+                                : "Xabarni o'chirish"
+                            }
+                            className={`flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium transition ${
+                              confirmDeleteId === msg.id
+                                ? "bg-rose-500 text-white shadow-sm"
+                                : "text-slate-400 hover:bg-black/25 hover:text-rose-400"
+                            }`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            {confirmDeleteId === msg.id && <span>O&apos;chirish</span>}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReplyTo(msg);
+                              textareaRef.current?.focus();
+                            }}
+                            title="Javob yozish"
+                            className="rounded-full p-1.5 text-slate-400 transition hover:bg-black/25 hover:text-white"
+                          >
+                            <Reply className="h-3.5 w-3.5" />
+                          </button>
                         </div>
                       )}
 
@@ -911,17 +1084,19 @@ export function TinigrammApp() {
                         </div>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setReplyTo(msg);
-                          textareaRef.current?.focus();
-                        }}
-                        title="Javob yozish"
-                        className="mb-1 rounded-full p-1.5 text-slate-400 opacity-0 transition hover:bg-black/25 hover:text-white group-hover:opacity-100"
-                      >
-                        <Reply className="h-3.5 w-3.5" />
-                      </button>
+                      {!isMine && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReplyTo(msg);
+                            textareaRef.current?.focus();
+                          }}
+                          title="Javob yozish"
+                          className="mb-1 rounded-full p-1.5 text-slate-400 opacity-75 transition hover:bg-black/25 hover:text-white sm:opacity-0 sm:group-hover:opacity-100"
+                        >
+                          <Reply className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     </div>
                   </React.Fragment>
                 );
@@ -983,14 +1158,20 @@ export function TinigrammApp() {
                   <span>Bekor</span>
                 </button>
 
-                <div className="flex flex-1 items-center justify-center gap-2.5">
-                  <span className="h-3 w-3 animate-pulse rounded-full bg-rose-500 shadow-[0_0_10px_rgba(244,63,94,0.8)]" />
-                  <span className="font-mono text-sm font-semibold tabular-nums">
+                <div className="flex flex-1 items-center justify-center gap-3 overflow-hidden">
+                  <span className="h-3 w-3 shrink-0 animate-pulse rounded-full bg-rose-500 shadow-[0_0_10px_rgba(244,63,94,0.8)]" />
+                  <span className="shrink-0 font-mono text-sm font-semibold tabular-nums">
                     {formatDuration(recordingSeconds)}
                   </span>
-                  <span className={`hidden text-xs sm:inline ${isDark ? "text-slate-400" : "text-slate-500"}`}>
-                    Ovoz yozilmoqda...
-                  </span>
+                  <div className="flex h-7 items-center gap-[3px]" aria-hidden="true">
+                    {recordingLevels.map((lvl, idx) => (
+                      <span
+                        key={idx}
+                        style={{ height: `${lvl}%` }}
+                        className="w-[3px] rounded-full bg-[#3390ec] transition-[height] duration-75"
+                      />
+                    ))}
+                  </div>
                 </div>
 
                 <button
